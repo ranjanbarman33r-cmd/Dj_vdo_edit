@@ -46,6 +46,10 @@ class ExportWorker(appContext: Context, params: WorkerParameters) : CoroutineWor
             return Result.failure(workDataOf(KEY_ERROR to "Timeline is empty"))
         }
 
+        // Promote to a foreground service so the system doesn't kill long renders. If the OS refuses
+        // (e.g. started from the background on Android 12+), the export still runs as normal work.
+        runCatching { setForeground(ExportNotifications.foregroundInfo(applicationContext, id, project.name, 0)) }
+
         val outFile = File(applicationContext.cacheDir, "export_$projectId.mp4")
         outFile.delete()
         return try {
@@ -54,8 +58,9 @@ class ExportWorker(appContext: Context, params: WorkerParameters) : CoroutineWor
             }
             val size = ExportSpec.sizeFor(aspect, shortSide, firstPortrait)
             val composition = ExportCompositionBuilder.build(project.timeline, size)
-            runTransformer(composition, outFile)
+            runTransformer(composition, outFile, project.name)
             val uri = withContext(Dispatchers.IO) { publishToGallery(outFile, project.name) }
+            runCatching { ExportNotifications.notifyDone(applicationContext, project.name, uri) }
             Result.success(workDataOf(KEY_OUTPUT_URI to uri.toString()))
         } catch (e: CancellationException) {
             throw e
@@ -66,7 +71,7 @@ class ExportWorker(appContext: Context, params: WorkerParameters) : CoroutineWor
         }
     }
 
-    private suspend fun runTransformer(composition: Composition, outFile: File) {
+    private suspend fun runTransformer(composition: Composition, outFile: File, projectName: String) {
         // Transformer must be created/started/cancelled on a thread with a Looper -> main thread.
         withContext(Dispatchers.Main) {
             suspendCancellableCoroutine<Unit> { cont ->
@@ -90,11 +95,16 @@ class ExportWorker(appContext: Context, params: WorkerParameters) : CoroutineWor
                     .build()
 
                 val holder = ProgressHolder()
+                var lastPercent = -1
                 val poll = object : Runnable {
                     override fun run() {
                         if (!cont.isActive) return
-                        if (transformer.getProgress(holder) != Transformer.PROGRESS_STATE_NOT_STARTED) {
-                            setProgressAsync(workDataOf(KEY_PROGRESS to holder.progress))
+                        if (transformer.getProgress(holder) != Transformer.PROGRESS_STATE_NOT_STARTED &&
+                            holder.progress != lastPercent
+                        ) {
+                            lastPercent = holder.progress
+                            setProgressAsync(workDataOf(KEY_PROGRESS to lastPercent))
+                            runCatching { ExportNotifications.updateProgress(applicationContext, id, projectName, lastPercent) }
                         }
                         handler.postDelayed(this, PROGRESS_POLL_MS)
                     }

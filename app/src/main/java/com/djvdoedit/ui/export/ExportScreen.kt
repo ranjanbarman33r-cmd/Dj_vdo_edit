@@ -55,11 +55,21 @@ fun ExportScreen(vm: ExportViewModel, onBack: () -> Unit) {
     val writePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) vm.start(height, aspect)
     }
-    fun startExport() {
+    fun checkWriteThenStart() {
         val needsPermission = Build.VERSION.SDK_INT < 29 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
             PackageManager.PERMISSION_GRANTED
         if (needsPermission) writePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE) else vm.start(height, aspect)
+    }
+    // Android 13+: ask for notification permission (progress notification). The export runs even if denied.
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        checkWriteThenStart()
+    }
+    fun startExport() {
+        val needsNotification = Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        if (needsNotification) notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS) else checkWriteThenStart()
     }
 
     Scaffold(
