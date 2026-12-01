@@ -134,6 +134,7 @@ fun ExportScreen(vm: ExportViewModel, onBack: () -> Unit) {
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text("Open video") }
+                    OutlinedButton(onClick = vm::reset, modifier = Modifier.fillMaxWidth()) { Text("Export again") }
                     OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("Back to editor") }
                 }
             }

@@ -30,6 +30,7 @@ app/src/main/java/com/djvdoedit/
 ## Roadmap
 
 - [x] Phase 1 — project scaffold, CI, timeline + preview, trim / split / delete, multi-clip merge, basic export
-- [ ] Phase 2 — clip reordering, per-clip speed (0.25x–4x), transitions
+- [x] Phase 1.1 — export aspect ratio (auto / 16:9 / 9:16 / 1:1), foreground export notification, per-clip speed (0.25x–4x), export progress restore
+- [ ] Phase 2 — clip reordering, crossfade / slide transitions
 - [ ] Phase 3 — text overlays, stickers, colour filters / LUT
 - [ ] Phase 4 — audio tracks, volume mixing, fades, mute original
