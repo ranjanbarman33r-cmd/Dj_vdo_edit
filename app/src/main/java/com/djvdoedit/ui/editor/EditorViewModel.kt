@@ -89,6 +89,13 @@ class EditorViewModel(
         commit(EditOperations.trim(timeline, id, startMs, endMs))
     }
 
+    fun setSpeedSelected(speed: Float) {
+        val s = _state.value
+        val id = s.selectedClipId ?: return
+        val timeline = s.project?.timeline ?: return
+        commit(EditOperations.setSpeed(timeline, id, speed))
+    }
+
     fun undo() {
         val current = _state.value.project?.timeline ?: return
         val previous = undoStack.removeLastOrNull() ?: return

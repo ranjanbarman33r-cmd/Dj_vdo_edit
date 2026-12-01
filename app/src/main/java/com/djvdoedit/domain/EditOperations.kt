@@ -47,6 +47,16 @@ object EditOperations {
             },
         )
 
+    const val MIN_SPEED = 0.25f
+    const val MAX_SPEED = 4f
+
+    fun setSpeed(timeline: Timeline, clipId: String, speed: Float): Timeline =
+        timeline.copy(
+            clips = timeline.clips.map { clip ->
+                if (clip.id == clipId) clip.copy(speed = speed.coerceIn(MIN_SPEED, MAX_SPEED)) else clip
+            },
+        )
+
     fun delete(timeline: Timeline, clipId: String): Timeline =
         timeline.copy(clips = timeline.clips.filterNot { it.id == clipId })
 

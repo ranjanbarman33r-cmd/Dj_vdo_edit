@@ -1,5 +1,6 @@
 package com.djvdoedit.ui.editor
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Redo
@@ -21,6 +23,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -232,6 +235,7 @@ fun EditorScreen(
                 // --- trim panel for the selected clip ----------------------------------------
                 if (selectedClip != null) {
                     TrimPanel(clip = selectedClip, onTrimFinished = vm::trimSelected)
+                    SpeedPanel(clip = selectedClip, onSpeed = vm::setSpeedSelected)
                 } else {
                     Text(
                         "Tap a clip to select it, then trim or delete. Drag the timeline to scrub; “✂” splits at the playhead.",
@@ -253,6 +257,32 @@ private fun TimeLabel(positionProvider: () -> Long, totalMs: Long, modifier: Mod
         style = MaterialTheme.typography.labelLarge,
         modifier = modifier,
     )
+}
+
+private val SpeedOptions = listOf(0.25f, 0.5f, 0.75f, 1f, 1.5f, 2f, 3f, 4f)
+
+private fun formatSpeed(speed: Float): String =
+    if (speed % 1f == 0f) "${speed.toInt()}x" else "${speed}x"
+
+@Composable
+private fun SpeedPanel(clip: Clip, onSpeed: (Float) -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("Speed", style = MaterialTheme.typography.labelMedium)
+        SpeedOptions.forEach { option ->
+            FilterChip(
+                selected = clip.speed == option,
+                onClick = { onSpeed(option) },
+                label = { Text(formatSpeed(option)) },
+            )
+        }
+    }
 }
 
 @Composable

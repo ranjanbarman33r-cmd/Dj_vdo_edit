@@ -2,7 +2,9 @@ package com.djvdoedit.render.export
 
 import androidx.media3.common.MediaItem
 import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.effect.Presentation
+import androidx.media3.effect.SpeedChangeEffect
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
@@ -23,7 +25,18 @@ object ExportCompositionBuilder {
                         .build(),
                 )
                 .build()
-            EditedMediaItem.Builder(mediaItem).build()
+            val builder = EditedMediaItem.Builder(mediaItem)
+            if (clip.speed != 1f) {
+                // Video: retime frames. Audio: Sonic time-stretch with pitch kept at 1x, matching the preview.
+                val sonic = SonicAudioProcessor().apply {
+                    setSpeed(clip.speed)
+                    setPitch(1f)
+                }
+                builder.setEffects(
+                    Effects(listOf<AudioProcessor>(sonic), listOf(SpeedChangeEffect(clip.speed))),
+                )
+            }
+            builder.build()
         }
         val sequence = EditedMediaItemSequence.Builder(*items.toTypedArray()).build()
 
