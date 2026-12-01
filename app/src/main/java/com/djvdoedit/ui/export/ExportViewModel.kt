@@ -8,6 +8,7 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.djvdoedit.AppContainer
+import com.djvdoedit.render.export.ExportAspect
 import com.djvdoedit.render.export.ExportWorker
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,12 +36,13 @@ class ExportViewModel(
     private var observeJob: Job? = null
 
     /** Enqueues the render as background work; it keeps running if the user leaves this screen. */
-    fun start(outputHeight: Int) {
+    fun start(outputHeight: Int, aspect: ExportAspect) {
         val request = OneTimeWorkRequestBuilder<ExportWorker>()
             .setInputData(
                 workDataOf(
                     ExportWorker.KEY_PROJECT_ID to projectId,
                     ExportWorker.KEY_HEIGHT to outputHeight,
+                    ExportWorker.KEY_ASPECT to aspect.ordinal,
                 ),
             )
             .build()

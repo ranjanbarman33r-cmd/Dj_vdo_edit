@@ -38,7 +38,8 @@ class ExportWorker(appContext: Context, params: WorkerParameters) : CoroutineWor
     override suspend fun doWork(): Result {
         val container = (applicationContext as DjApp).container
         val projectId = inputData.getString(KEY_PROJECT_ID) ?: return Result.failure()
-        val height = inputData.getInt(KEY_HEIGHT, 720)
+        val shortSide = inputData.getInt(KEY_HEIGHT, 720)
+        val aspect = ExportAspect.entries.getOrElse(inputData.getInt(KEY_ASPECT, 0)) { ExportAspect.AUTO }
         val project = container.projects.load(projectId)
             ?: return Result.failure(workDataOf(KEY_ERROR to "Project not found"))
         if (project.timeline.clips.isEmpty()) {
@@ -48,7 +49,11 @@ class ExportWorker(appContext: Context, params: WorkerParameters) : CoroutineWor
         val outFile = File(applicationContext.cacheDir, "export_$projectId.mp4")
         outFile.delete()
         return try {
-            val composition = ExportCompositionBuilder.build(project.timeline, height)
+            val firstPortrait = withContext(Dispatchers.IO) {
+                ExportSpec.isPortrait(applicationContext, project.timeline.clips.first().uri)
+            }
+            val size = ExportSpec.sizeFor(aspect, shortSide, firstPortrait)
+            val composition = ExportCompositionBuilder.build(project.timeline, size)
             runTransformer(composition, outFile)
             val uri = withContext(Dispatchers.IO) { publishToGallery(outFile, project.name) }
             Result.success(workDataOf(KEY_OUTPUT_URI to uri.toString()))
@@ -142,7 +147,8 @@ class ExportWorker(appContext: Context, params: WorkerParameters) : CoroutineWor
 
     companion object {
         const val KEY_PROJECT_ID = "project_id"
-        const val KEY_HEIGHT = "height"
+        const val KEY_HEIGHT = "height" // quality = shorter output edge in px
+        const val KEY_ASPECT = "aspect" // ordinal of ExportAspect
         const val KEY_PROGRESS = "progress"
         const val KEY_OUTPUT_URI = "output_uri"
         const val KEY_ERROR = "error"

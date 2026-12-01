@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Button
@@ -28,6 +30,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -36,6 +39,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.djvdoedit.render.export.ExportAspect
 import kotlin.math.roundToInt
 
 private val Resolutions = listOf(720 to "HD 720p", 1080 to "Full HD 1080p")
@@ -45,16 +49,17 @@ fun ExportScreen(vm: ExportViewModel, onBack: () -> Unit) {
     val context = LocalContext.current
     val state by vm.state.collectAsStateWithLifecycle()
     var height by remember { mutableIntStateOf(720) }
+    var aspect by remember { mutableStateOf(ExportAspect.AUTO) }
 
     // Only Android 9 and below need a runtime permission to write into the shared Movies folder.
     val writePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        if (ok) vm.start(height)
+        if (ok) vm.start(height, aspect)
     }
     fun startExport() {
         val needsPermission = Build.VERSION.SDK_INT < 29 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
             PackageManager.PERMISSION_GRANTED
-        if (needsPermission) writePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE) else vm.start(height)
+        if (needsPermission) writePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE) else vm.start(height, aspect)
     }
 
     Scaffold(
@@ -70,7 +75,7 @@ fun ExportScreen(vm: ExportViewModel, onBack: () -> Unit) {
         },
     ) { padding ->
         Column(
-            Modifier.fillMaxSize().padding(padding).padding(20.dp),
+            Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             when (val s = state) {
@@ -80,6 +85,13 @@ fun ExportScreen(vm: ExportViewModel, onBack: () -> Unit) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             RadioButton(selected = height == h, onClick = { height = h })
                             Text(label)
+                        }
+                    }
+                    Text("Aspect ratio", style = MaterialTheme.typography.titleMedium)
+                    ExportAspect.entries.forEach { option ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(selected = aspect == option, onClick = { aspect = option })
+                            Text(option.label)
                         }
                     }
                     Text(

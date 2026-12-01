@@ -12,7 +12,7 @@ import com.djvdoedit.domain.model.Timeline
 /** Turns the domain [Timeline] into a Media3 Transformer [Composition]. Later phases add audio tracks/overlays here. */
 object ExportCompositionBuilder {
 
-    fun build(timeline: Timeline, outputHeight: Int): Composition {
+    fun build(timeline: Timeline, size: OutputSize): Composition {
         val items = timeline.clips.map { clip ->
             val mediaItem = MediaItem.Builder()
                 .setUri(clip.uri)
@@ -28,10 +28,9 @@ object ExportCompositionBuilder {
         val sequence = EditedMediaItemSequence.Builder(*items.toTypedArray()).build()
 
         // Same output frame for every clip so differently sized sources concatenate cleanly (letterboxed).
-        val outputWidth = outputHeight * 16 / 9
         val presentation = Presentation.createForWidthAndHeight(
-            outputWidth,
-            outputHeight,
+            size.width,
+            size.height,
             Presentation.LAYOUT_SCALE_TO_FIT,
         )
         return Composition.Builder(sequence)
