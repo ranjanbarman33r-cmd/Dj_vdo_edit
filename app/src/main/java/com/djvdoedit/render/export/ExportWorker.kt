@@ -39,11 +39,10 @@ class ExportWorker(appContext: Context, params: WorkerParameters) : CoroutineWor
         val container = (applicationContext as DjApp).container
         val projectId = inputData.getString(KEY_PROJECT_ID) ?: return Result.failure()
         val shortSide = inputData.getInt(KEY_HEIGHT, 720)
-        val aspect = ExportAspect.entries.getOrElse(inputData.getInt(KEY_ASPECT, 0)) { ExportAspect.AUTO }
         val project = container.projects.load(projectId)
             ?: return Result.failure(workDataOf(KEY_ERROR to "Project not found"))
-        if (project.timeline.clips.isEmpty()) {
-            return Result.failure(workDataOf(KEY_ERROR to "Timeline is empty"))
+        if (project.timeline.layers.none { it.visible }) {
+            return Result.failure(workDataOf(KEY_ERROR to "No visible layers to export"))
         }
 
         // Promote to a foreground service so the system doesn't kill long renders. If the OS refuses
@@ -53,11 +52,8 @@ class ExportWorker(appContext: Context, params: WorkerParameters) : CoroutineWor
         val outFile = File(applicationContext.cacheDir, "export_$projectId.mp4")
         outFile.delete()
         return try {
-            val firstPortrait = withContext(Dispatchers.IO) {
-                ExportSpec.isPortrait(applicationContext, project.timeline.clips.first().uri)
-            }
-            val size = ExportSpec.sizeFor(aspect, shortSide, firstPortrait)
-            val composition = ExportCompositionBuilder.build(project.timeline, size)
+            val size = ExportSpec.sizeFor(project.canvas, shortSide)
+            val composition = ExportCompositionBuilder.build(applicationContext, project.timeline, size)
             runTransformer(composition, outFile, project.name)
             val uri = withContext(Dispatchers.IO) { publishToGallery(outFile, project.name) }
             runCatching { ExportNotifications.notifyDone(applicationContext, project.name, uri) }
@@ -158,7 +154,6 @@ class ExportWorker(appContext: Context, params: WorkerParameters) : CoroutineWor
     companion object {
         const val KEY_PROJECT_ID = "project_id"
         const val KEY_HEIGHT = "height" // quality = shorter output edge in px
-        const val KEY_ASPECT = "aspect" // ordinal of ExportAspect
         const val KEY_PROGRESS = "progress"
         const val KEY_OUTPUT_URI = "output_uri"
         const val KEY_ERROR = "error"

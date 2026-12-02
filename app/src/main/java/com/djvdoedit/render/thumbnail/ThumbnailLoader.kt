@@ -31,20 +31,29 @@ class ThumbnailCache {
 /**
  * Decodes video frames off the main thread and serves them from [ThumbnailCache].
  *
- * Decoding is serialized behind a mutex and keeps the last MediaMetadataRetriever open, because
- * neighbouring timeline tiles almost always come from the same file and re-opening a file for
- * every tile is the most expensive part. Requests whose tile scrolls away are cancelled
- * automatically (they are waiting on the mutex inside a cancelled composable coroutine).
+ * Decoding is serialized behind a mutex. Several [MediaMetadataRetriever]s (one per video, least
+ * recently used evicted) stay open, because a layered timeline asks for frames of many different
+ * files in an interleaved order and re-opening a file for every tile is the most expensive part.
+ * Requests whose tile scrolls away are cancelled automatically (they wait on the mutex inside a
+ * cancelled composable coroutine).
  */
 class ThumbnailLoader(
     private val context: Context,
     private val cache: ThumbnailCache,
     private val scope: CoroutineScope,
 ) {
+    private class Source(val retriever: MediaMetadataRetriever, val aspect: Float)
+
     private val decodeMutex = Mutex()
-    private var openUri: String? = null
-    private var retriever: MediaMetadataRetriever? = null
-    private var aspect: Float = 16f / 9f
+
+    // Only touched while holding decodeMutex.
+    private val sources = object : LinkedHashMap<String, Source>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Source>?): Boolean {
+            val evict = size > MAX_OPEN_SOURCES
+            if (evict) runCatching { eldest?.value?.retriever?.release() }
+            return evict
+        }
+    }
 
     private fun key(uri: String, timeMs: Long, height: Int) = "$uri@$timeMs@$height"
 
@@ -75,51 +84,59 @@ class ThumbnailLoader(
     }
 
     fun release() {
-        scope.launch(Dispatchers.IO) { decodeMutex.withLock { closeRetriever() } }
+        scope.launch(Dispatchers.IO) {
+            decodeMutex.withLock {
+                sources.values.forEach { runCatching { it.retriever.release() } }
+                sources.clear()
+            }
+        }
     }
 
     // --- must only be called while holding decodeMutex ---
 
-    private fun retrieverFor(uri: String): MediaMetadataRetriever {
-        val current = retriever
-        if (current != null && openUri == uri) return current
-        closeRetriever()
+    private fun sourceFor(uri: String): Source {
+        sources[uri]?.let { return it }
         val r = MediaMetadataRetriever()
-        r.setDataSource(context, Uri.parse(uri))
+        try {
+            r.setDataSource(context, Uri.parse(uri))
+        } catch (e: Exception) {
+            runCatching { r.release() }
+            throw e
+        }
         val w = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()
         val h = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull()
         val rot = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
-        aspect = if (w != null && h != null && w > 0 && h > 0) {
+        val aspect = if (w != null && h != null && w > 0 && h > 0) {
             if (rot == 90 || rot == 270) h.toFloat() / w else w.toFloat() / h
         } else {
             16f / 9f
         }
-        retriever = r
-        openUri = uri
-        return r
+        return Source(r, aspect).also { sources[uri] = it }
     }
 
-    private fun closeRetriever() {
-        runCatching { retriever?.release() }
-        retriever = null
-        openUri = null
+    private fun dropSource(uri: String) {
+        sources.remove(uri)?.let { runCatching { it.retriever.release() } }
     }
 
     private fun decode(uri: String, timeMs: Long, height: Int): Bitmap? = try {
-        val r = retrieverFor(uri)
-        val width = (height * aspect).roundToInt().coerceIn(1, height * 4)
+        val source = sourceFor(uri)
+        val width = (height * source.aspect).roundToInt().coerceIn(1, height * 4)
         val timeUs = timeMs * 1000L
         if (Build.VERSION.SDK_INT >= 27) {
-            r.getScaledFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, width, height)
+            source.retriever.getScaledFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, width, height)
         } else {
-            r.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)?.let { full ->
+            source.retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)?.let { full ->
                 val scaled = Bitmap.createScaledBitmap(full, width, height, true)
                 if (scaled !== full) full.recycle()
                 scaled
             }
         }
     } catch (e: Exception) {
-        closeRetriever()
+        dropSource(uri)
         null
+    }
+
+    private companion object {
+        const val MAX_OPEN_SOURCES = 6
     }
 }

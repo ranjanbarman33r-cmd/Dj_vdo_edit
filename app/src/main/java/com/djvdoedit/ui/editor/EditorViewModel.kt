@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.djvdoedit.AppContainer
 import com.djvdoedit.data.project.ProjectJson
 import com.djvdoedit.domain.EditOperations
+import com.djvdoedit.domain.model.CanvasAspect
 import com.djvdoedit.domain.model.Clip
 import com.djvdoedit.domain.model.Project
 import com.djvdoedit.domain.model.Timeline
@@ -15,10 +16,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 data class EditorUiState(
     val project: Project? = null,
-    val selectedClipId: String? = null,
+    val selectedLayerId: String? = null,
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
     val loading: Boolean = true,
@@ -26,7 +28,7 @@ data class EditorUiState(
 )
 
 class EditorViewModel(
-    private val projectId: String,
+    projectId: String,
     private val container: AppContainer,
 ) : ViewModel() {
 
@@ -35,79 +37,163 @@ class EditorViewModel(
 
     private val undoStack = ArrayDeque<Timeline>()
     private val redoStack = ArrayDeque<Timeline>()
-    private val pendingClips = mutableListOf<Clip>()
+    private val pendingClips = mutableListOf<Pair<List<Clip>, Long>>()
     private var saveJob: Job? = null
+
+    /** Timeline as it was when the current drag gesture began; live edits are computed from it. */
+    private var gestureBase: Timeline? = null
 
     init {
         viewModelScope.launch {
             val project = container.projects.load(projectId)
             _state.update { it.copy(project = project, loading = false, notFound = project == null) }
-            if (project != null && pendingClips.isNotEmpty()) {
-                val clips = pendingClips.toList()
-                pendingClips.clear()
-                addClips(clips)
+            if (project != null) {
+                pendingClips.toList().also { pendingClips.clear() }.forEach { (clips, at) -> addClips(clips, at) }
             }
         }
     }
 
-    fun select(clipId: String?) = _state.update { it.copy(selectedClipId = clipId) }
+    private val timeline: Timeline? get() = _state.value.project?.timeline
 
-    fun addClipsFromJson(json: String) {
+    fun select(layerId: String?) = _state.update { it.copy(selectedLayerId = layerId) }
+
+    // ------------------------------------------------------------------ discrete edits (undoable)
+
+    fun addClipsFromJson(json: String, atMs: Long) {
         val clips = runCatching { ProjectJson.clipsFromString(json) }.getOrDefault(emptyList())
         if (clips.isEmpty()) return
-        if (_state.value.project == null) pendingClips += clips else addClips(clips)
+        if (_state.value.project == null) pendingClips += clips to atMs else addClips(clips, atMs)
     }
 
-    private fun addClips(clips: List<Clip>) {
-        val timeline = _state.value.project?.timeline ?: return
-        commit(EditOperations.addClips(timeline, clips))
-        // Warm the thumbnail cache for the first tiles of each new clip.
+    private fun addClips(clips: List<Clip>, atMs: Long) {
+        val tl = timeline ?: return
+        val result = EditOperations.addClips(tl, clips, atMs)
+        commit(result, selected = result.layers.lastOrNull()?.id)
+        // Warm the thumbnail cache for the first tiles of each new layer.
         clips.forEach { clip ->
-            val times = (0 until PREFETCH_TILES).map { clip.trimStartMs + it * 1000L }
-                .filter { it < clip.trimEndMs }
+            val times = (0 until PREFETCH_TILES).map { clip.trimStartMs + it * 700L }.filter { it < clip.trimEndMs }
             container.thumbnails.prefetch(clip.uri, times, TILE_THUMB_HEIGHT)
         }
     }
 
-    fun splitAt(timelineMs: Long) {
-        val timeline = _state.value.project?.timeline ?: return
-        val result = EditOperations.split(timeline, timelineMs) ?: return
-        commit(result.timeline, selected = result.selectedClipId)
+    fun splitSelectedAt(timelineMs: Long) {
+        val tl = timeline ?: return
+        val id = _state.value.selectedLayerId ?: return
+        val result = EditOperations.split(tl, id, timelineMs) ?: return
+        commit(result.timeline, selected = result.selectedLayerId)
     }
 
     fun deleteSelected() {
-        val s = _state.value
-        val id = s.selectedClipId ?: return
-        val timeline = s.project?.timeline ?: return
-        commit(EditOperations.delete(timeline, id), selected = null)
+        val tl = timeline ?: return
+        val id = _state.value.selectedLayerId ?: return
+        commit(EditOperations.delete(tl, id), selected = null)
     }
 
-    fun trimSelected(startMs: Long, endMs: Long) {
-        val s = _state.value
-        val id = s.selectedClipId ?: return
-        val timeline = s.project?.timeline ?: return
-        commit(EditOperations.trim(timeline, id, startMs, endMs))
+    fun duplicateSelected() {
+        val tl = timeline ?: return
+        val id = _state.value.selectedLayerId ?: return
+        val result = EditOperations.duplicate(tl, id) ?: return
+        commit(result.timeline, selected = result.selectedLayerId)
     }
 
     fun setSpeedSelected(speed: Float) {
-        val s = _state.value
-        val id = s.selectedClipId ?: return
-        val timeline = s.project?.timeline ?: return
-        commit(EditOperations.setSpeed(timeline, id, speed))
+        val tl = timeline ?: return
+        val id = _state.value.selectedLayerId ?: return
+        commit(EditOperations.setSpeed(tl, id, speed))
     }
 
+    fun toggleVisible(layerId: String) {
+        val tl = timeline ?: return
+        commit(EditOperations.toggleVisible(tl, layerId))
+    }
+
+    // ------------------------------------------------------------- live drag gestures (one undo step)
+
+    fun beginGesture() {
+        gestureBase = timeline
+    }
+
+    /** Drag a layer in time. [startMs] is absolute (gesture start position + drag distance). */
+    fun liveMove(layerId: String, startMs: Long) {
+        val base = gestureBase ?: return
+        applyLive(EditOperations.moveTo(base, layerId, startMs))
+    }
+
+    fun liveTrimStart(layerId: String, edgeMs: Long) {
+        val base = gestureBase ?: return
+        applyLive(EditOperations.trimStartTo(base, layerId, edgeMs))
+    }
+
+    fun liveTrimEnd(layerId: String, edgeMs: Long) {
+        val base = gestureBase ?: return
+        applyLive(EditOperations.trimEndTo(base, layerId, edgeMs))
+    }
+
+    /** Swap a layer's z-order step by step while its handle is dragged. Works on the current state. */
+    fun liveReorder(fromIndex: Int, toIndex: Int) {
+        val tl = timeline ?: return
+        applyLive(EditOperations.reorder(tl, fromIndex, toIndex))
+    }
+
+    fun endGesture() {
+        val base = gestureBase ?: return
+        gestureBase = null
+        val current = timeline ?: return
+        if (current != base) {
+            undoStack.addLast(base)
+            if (undoStack.size > MAX_UNDO) undoStack.removeFirst()
+            redoStack.clear()
+            _state.update { it.copy(canUndo = true, canRedo = false) }
+        }
+        scheduleSave()
+    }
+
+    private fun applyLive(newTimeline: Timeline) {
+        if (newTimeline == timeline) return
+        _state.update { s ->
+            val project = s.project ?: return@update s
+            s.copy(project = project.copy(timeline = newTimeline, updatedAt = System.currentTimeMillis()))
+        }
+    }
+
+    // ----------------------------------------------------------------------------- project settings
+
+    fun rename(name: String) {
+        val trimmed = name.trim().ifBlank { return }
+        _state.update { s -> s.copy(project = s.project?.copy(name = trimmed, updatedAt = System.currentTimeMillis())) }
+        scheduleSave()
+    }
+
+    fun setCanvas(canvas: CanvasAspect) {
+        _state.update { s -> s.copy(project = s.project?.copy(canvas = canvas, updatedAt = System.currentTimeMillis())) }
+        scheduleSave()
+    }
+
+    /** Adds a marker at [timelineMs], or removes the one that is within [toleranceMs] of it. */
+    fun toggleMarker(timelineMs: Long, toleranceMs: Long) {
+        _state.update { s ->
+            val project = s.project ?: return@update s
+            val near = project.markers.firstOrNull { abs(it - timelineMs) <= toleranceMs }
+            val markers = if (near != null) project.markers - near else (project.markers + timelineMs).sorted()
+            s.copy(project = project.copy(markers = markers))
+        }
+        scheduleSave()
+    }
+
+    // ---------------------------------------------------------------------------------- undo / redo
+
     fun undo() {
-        val current = _state.value.project?.timeline ?: return
+        val current = timeline ?: return
         val previous = undoStack.removeLastOrNull() ?: return
         redoStack.addLast(current)
-        apply(previous, _state.value.selectedClipId)
+        apply(previous, _state.value.selectedLayerId)
     }
 
     fun redo() {
-        val current = _state.value.project?.timeline ?: return
+        val current = timeline ?: return
         val next = redoStack.removeLastOrNull() ?: return
         undoStack.addLast(current)
-        apply(next, _state.value.selectedClipId)
+        apply(next, _state.value.selectedLayerId)
     }
 
     /** Persists immediately (used before export so the worker reads the latest timeline). */
@@ -120,8 +206,8 @@ class EditorViewModel(
         }
     }
 
-    private fun commit(newTimeline: Timeline, selected: String? = _state.value.selectedClipId) {
-        val current = _state.value.project?.timeline ?: return
+    private fun commit(newTimeline: Timeline, selected: String? = _state.value.selectedLayerId) {
+        val current = timeline ?: return
         if (newTimeline == current) return
         undoStack.addLast(current)
         if (undoStack.size > MAX_UNDO) undoStack.removeFirst()
@@ -129,12 +215,12 @@ class EditorViewModel(
         apply(newTimeline, selected)
     }
 
-    private fun apply(timeline: Timeline, selected: String?) {
+    private fun apply(newTimeline: Timeline, selected: String?) {
         _state.update { s ->
             val project = s.project ?: return@update s
             s.copy(
-                project = project.copy(timeline = timeline, updatedAt = System.currentTimeMillis()),
-                selectedClipId = selected?.takeIf { id -> timeline.clips.any { it.id == id } },
+                project = project.copy(timeline = newTimeline, updatedAt = System.currentTimeMillis()),
+                selectedLayerId = selected?.takeIf { id -> newTimeline.layers.any { it.id == id } },
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),
             )
@@ -162,6 +248,7 @@ class EditorViewModel(
         private const val MAX_UNDO = 50
         private const val SAVE_DEBOUNCE_MS = 400L
         private const val PREFETCH_TILES = 12
-        const val TILE_THUMB_HEIGHT = 120
+        /** Pixel height of timeline thumbnails (rows are ~28dp tall, so this stays sharp on dense screens). */
+        const val TILE_THUMB_HEIGHT = 96
     }
 }

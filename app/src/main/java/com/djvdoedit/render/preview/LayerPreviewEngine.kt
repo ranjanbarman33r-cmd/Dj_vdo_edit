@@ -1,0 +1,255 @@
+package com.djvdoedit.render.preview
+
+import android.content.Context
+import android.os.SystemClock
+import android.view.Choreographer
+import android.view.TextureView
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
+import com.djvdoedit.domain.model.Layer
+import kotlin.math.abs
+
+/**
+ * Real-time preview of the whole layer stack.
+ *
+ * Every layer that is visible at the playhead gets its own ExoPlayer (decoding runs on ExoPlayer's
+ * playback thread, never on the UI thread) rendering into a TextureView. The UI stacks those views
+ * in layer order, so z-order changes are instant. A single virtual clock drives all players; they are
+ * re-synchronised whenever the layers change (drag, trim, reorder) so the preview follows edits live.
+ *
+ * Players are pooled: only layers that are active now or start within [PREWARM_MS] own a player, capped
+ * at [MAX_SLOTS], so memory and hardware-decoder usage stay bounded. Preview decoding is capped at 720p.
+ *
+ * Everything here must be called on the main thread.
+ */
+class LayerPreviewEngine(private val context: Context) {
+
+    private class Slot(val layerId: String, val player: ExoPlayer) {
+        var uri: String? = null
+        var needsSeek = true
+        var lastSeekAt = 0L
+    }
+
+    private val slots = LinkedHashMap<String, Slot>()
+    private val views = HashMap<String, TextureView>()
+
+    private var layers: List<Layer> = emptyList()
+    private var totalMs = 0L
+    private var seekParams = SeekParameters.EXACT
+
+    // virtual master clock
+    private var baseMs = 0L
+    private var baseRealtime = 0L
+
+    /** Playhead position on the timeline. */
+    var positionMs by mutableLongStateOf(0L)
+        private set
+
+    var isPlaying by mutableStateOf(false)
+        private set
+
+    /** Layer ids that currently own a player; the UI shows one video surface for each. */
+    var slotIds by mutableStateOf<Set<String>>(emptySet())
+        private set
+
+    /** Display aspect ratio (w/h) of each layer's video, known once its first frame size arrives. */
+    val aspects = mutableStateMapOf<String, Float>()
+
+    private val frameCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            if (!isPlaying) return
+            tick()
+            if (isPlaying) Choreographer.getInstance().postFrameCallback(this)
+        }
+    }
+
+    // --------------------------------------------------------------------------------- public API
+
+    fun setLayers(newLayers: List<Layer>) {
+        layers = newLayers
+        totalMs = newLayers.maxOfOrNull { it.endMs } ?: 0L
+        if (positionMs > totalMs) positionMs = totalMs
+        reconcile(forceSeek = true)
+    }
+
+    fun seekTo(timelineMs: Long) {
+        positionMs = timelineMs.coerceIn(0L, totalMs)
+        if (isPlaying) rebaseClock()
+        reconcile(forceSeek = true)
+    }
+
+    fun play() {
+        if (totalMs <= 0L) return
+        if (positionMs >= totalMs - 30L) positionMs = 0L
+        isPlaying = true
+        rebaseClock()
+        reconcile(forceSeek = true)
+        Choreographer.getInstance().postFrameCallback(frameCallback)
+    }
+
+    fun pause() {
+        if (!isPlaying && slots.values.none { it.player.playWhenReady }) return
+        isPlaying = false
+        Choreographer.getInstance().removeFrameCallback(frameCallback)
+        slots.values.forEach { it.player.playWhenReady = false }
+    }
+
+    /** While the finger is scrubbing, snap to keyframes for instant response. */
+    fun beginScrub() {
+        pause()
+        applySeekParameters(SeekParameters.CLOSEST_SYNC)
+    }
+
+    /** When scrubbing ends, do one frame-accurate seek to the final position. */
+    fun endScrub() {
+        applySeekParameters(SeekParameters.EXACT)
+        reconcile(forceSeek = true)
+    }
+
+    fun attachView(layerId: String, view: TextureView) {
+        views[layerId] = view
+        slots[layerId]?.player?.setVideoTextureView(view)
+    }
+
+    fun detachView(layerId: String, view: TextureView) {
+        if (views[layerId] === view) views.remove(layerId)
+        slots[layerId]?.player?.clearVideoTextureView(view)
+    }
+
+    fun release() {
+        pause()
+        slots.values.forEach { it.player.release() }
+        slots.clear()
+        views.clear()
+        slotIds = emptySet()
+    }
+
+    // ------------------------------------------------------------------------------------ internals
+
+    private fun rebaseClock() {
+        baseMs = positionMs
+        baseRealtime = SystemClock.elapsedRealtime()
+    }
+
+    private fun tick() {
+        val pos = baseMs + (SystemClock.elapsedRealtime() - baseRealtime)
+        if (pos >= totalMs) {
+            positionMs = totalMs
+            pause()
+            reconcile(forceSeek = false)
+            return
+        }
+        positionMs = pos
+        reconcile(forceSeek = false)
+    }
+
+    private fun applySeekParameters(params: SeekParameters) {
+        seekParams = params
+        slots.values.forEach { it.player.setSeekParameters(params) }
+    }
+
+    /** Brings the pool of players in line with the layers and the playhead. */
+    private fun reconcile(forceSeek: Boolean) {
+        val pos = positionMs
+        val visible = layers.filter { it.visible }
+        val active = visible.filter { it.isActiveAt(pos) }.asReversed() // top layer first: it gets a player first
+        val upcoming = visible.filter { it.startMs > pos && it.startMs - pos <= PREWARM_MS }.sortedBy { it.startMs }
+        val wanted = (active + upcoming).take(MAX_SLOTS)
+        val wantedIds = wanted.map { it.id }.toHashSet()
+
+        var changed = false
+        val iterator = slots.entries.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            if (entry.key !in wantedIds) {
+                entry.value.player.release()
+                iterator.remove()
+                changed = true
+            }
+        }
+        for (layer in wanted) {
+            val slot = slots[layer.id] ?: createSlot(layer).also { slots[layer.id] = it; changed = true }
+            configure(slot, layer, pos, forceSeek)
+        }
+        if (changed) slotIds = slots.keys.toSet()
+    }
+
+    private fun createSlot(layer: Layer): Slot {
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(1000, 3000, 250, 500)
+            .build()
+        val player = ExoPlayer.Builder(context).setLoadControl(loadControl).build().apply {
+            trackSelectionParameters = trackSelectionParameters.buildUpon()
+                .setMaxVideoSize(PREVIEW_MAX_WIDTH, PREVIEW_MAX_HEIGHT)
+                .build()
+            setSeekParameters(seekParams)
+            playWhenReady = false
+            addListener(
+                object : Player.Listener {
+                    override fun onVideoSizeChanged(videoSize: VideoSize) {
+                        if (videoSize.width > 0 && videoSize.height > 0) {
+                            aspects[layer.id] = videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height
+                        }
+                    }
+                },
+            )
+        }
+        views[layer.id]?.let { player.setVideoTextureView(it) }
+        return Slot(layer.id, player)
+    }
+
+    private fun configure(slot: Slot, layer: Layer, pos: Long, forceSeek: Boolean) {
+        val player = slot.player
+        val uri = layer.clip.uri
+        if (slot.uri != uri) {
+            slot.uri = uri
+            player.setMediaItem(MediaItem.fromUri(uri))
+            player.prepare()
+            slot.needsSeek = true
+        }
+        val speed = layer.clip.speed
+        if (player.playbackParameters.speed != speed) player.setPlaybackSpeed(speed)
+
+        val now = SystemClock.elapsedRealtime()
+        if (layer.isActiveAt(pos)) {
+            val target = layer.sourcePositionAt(pos)
+            val drift = abs(player.currentPosition - target)
+            val threshold = if (isPlaying) PLAY_DRIFT_MS else IDLE_DRIFT_MS
+            val cooledDown = now - slot.lastSeekAt > SEEK_COOLDOWN_MS
+            if (forceSeek || slot.needsSeek || (drift > threshold && cooledDown)) {
+                player.seekTo(target)
+                slot.needsSeek = false
+                slot.lastSeekAt = now
+            }
+            if (player.playWhenReady != isPlaying) player.playWhenReady = isPlaying
+        } else {
+            // Warming up for a layer that starts soon: wait on its first frame, paused.
+            if (player.playWhenReady) player.playWhenReady = false
+            val target = layer.clip.trimStartMs
+            if (slot.needsSeek || forceSeek) {
+                player.seekTo(target)
+                slot.needsSeek = false
+                slot.lastSeekAt = now
+            }
+        }
+    }
+
+    private companion object {
+        const val MAX_SLOTS = 5
+        const val PREWARM_MS = 1500L
+        const val PLAY_DRIFT_MS = 300L
+        const val IDLE_DRIFT_MS = 60L
+        const val SEEK_COOLDOWN_MS = 600L
+        const val PREVIEW_MAX_WIDTH = 1280
+        const val PREVIEW_MAX_HEIGHT = 720
+    }
+}

@@ -5,14 +5,19 @@ import androidx.lifecycle.viewModelScope
 import com.djvdoedit.AppContainer
 import com.djvdoedit.data.media.VideoItem
 import com.djvdoedit.data.project.ProjectJson
+import com.djvdoedit.domain.EditOperations
+import com.djvdoedit.domain.model.CanvasAspect
 import com.djvdoedit.domain.model.Clip
 import com.djvdoedit.domain.model.Project
 import com.djvdoedit.domain.model.Timeline
+import com.djvdoedit.render.export.ExportSpec
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -57,7 +62,16 @@ class PickerViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             val now = System.currentTimeMillis()
             val name = "Project " + SimpleDateFormat("dd MMM HH:mm", Locale.getDefault()).format(Date(now))
-            val project = Project(name = name, createdAt = now, updatedAt = now, timeline = Timeline(clips))
+            // Canvas follows the first video: portrait phone clips get a 9:16 canvas, everything else 16:9.
+            val portrait = withContext(Dispatchers.IO) { ExportSpec.isPortrait(container.context, clips.first().uri) }
+            val project = Project(
+                name = name,
+                createdAt = now,
+                updatedAt = now,
+                canvas = if (portrait) CanvasAspect.PORTRAIT_9_16 else CanvasAspect.LANDSCAPE_16_9,
+                // One layer per video, stacked bottom -> top and placed back to back (staircase).
+                timeline = EditOperations.addClips(Timeline(), clips, 0L),
+            )
             container.projects.save(project)
             onCreated(project.id)
         }

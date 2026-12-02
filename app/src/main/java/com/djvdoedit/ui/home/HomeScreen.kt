@@ -73,7 +73,7 @@ fun HomeScreen(
                             Column(Modifier.weight(1f)) {
                                 Text(project.name, style = MaterialTheme.typography.titleMedium)
                                 Text(
-                                    "${project.timeline.clips.size} clips · ${formatDuration(project.timeline.durationMs)}",
+                                    "${project.timeline.layers.size} layers · ${formatDuration(project.timeline.durationMs)}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )

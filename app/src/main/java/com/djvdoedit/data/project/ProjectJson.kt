@@ -1,16 +1,19 @@
 package com.djvdoedit.data.project
 
+import com.djvdoedit.domain.EditOperations
+import com.djvdoedit.domain.model.CanvasAspect
 import com.djvdoedit.domain.model.Clip
+import com.djvdoedit.domain.model.Layer
 import com.djvdoedit.domain.model.Project
 import com.djvdoedit.domain.model.Timeline
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** JSON codec for projects and clips (also used to hand picked clips between screens). */
+/** JSON codec for projects and clips (clips are also handed between screens as JSON). */
 object ProjectJson {
-    private const val VERSION = 1
+    private const val VERSION = 2
 
-    fun clipToJson(c: Clip): JSONObject = JSONObject()
+    private fun clipToJson(c: Clip): JSONObject = JSONObject()
         .put("id", c.id)
         .put("uri", c.uri)
         .put("name", c.name)
@@ -19,7 +22,7 @@ object ProjectJson {
         .put("trimEndMs", c.trimEndMs)
         .put("speed", c.speed.toDouble())
 
-    fun clipFromJson(o: JSONObject): Clip {
+    private fun clipFromJson(o: JSONObject): Clip {
         val source = o.getLong("sourceDurationMs")
         return Clip(
             id = o.getString("id"),
@@ -44,27 +47,63 @@ object ProjectJson {
     }
 
     fun projectToString(p: Project): String {
-        val clips = JSONArray()
-        p.timeline.clips.forEach { clips.put(clipToJson(it)) }
+        val layers = JSONArray()
+        p.timeline.layers.forEach { layer ->
+            layers.put(
+                JSONObject()
+                    .put("id", layer.id)
+                    .put("startMs", layer.startMs)
+                    .put("visible", layer.visible)
+                    .put("clip", clipToJson(layer.clip)),
+            )
+        }
+        val markers = JSONArray()
+        p.markers.forEach { markers.put(it) }
         return JSONObject()
             .put("version", VERSION)
             .put("id", p.id)
             .put("name", p.name)
             .put("createdAt", p.createdAt)
             .put("updatedAt", p.updatedAt)
-            .put("clips", clips)
+            .put("canvas", p.canvas.name)
+            .put("markers", markers)
+            .put("layers", layers)
             .toString()
     }
 
     fun projectFromString(json: String): Project {
         val o = JSONObject(json)
-        val arr = o.optJSONArray("clips") ?: JSONArray()
+        val layerArr = o.optJSONArray("layers")
+        val timeline = if (layerArr != null) {
+            Timeline(
+                List(layerArr.length()) { i ->
+                    val l = layerArr.getJSONObject(i)
+                    Layer(
+                        id = l.getString("id"),
+                        clip = clipFromJson(l.getJSONObject("clip")),
+                        startMs = l.optLong("startMs", 0L),
+                        visible = l.optBoolean("visible", true),
+                    )
+                },
+            )
+        } else {
+            // Version 1 projects were one sequential clip list: turn them into a back-to-back layer staircase.
+            val clipArr = o.optJSONArray("clips") ?: JSONArray()
+            val clips = List(clipArr.length()) { clipFromJson(clipArr.getJSONObject(it)) }
+            EditOperations.addClips(Timeline(), clips, 0L)
+        }
+        val markerArr = o.optJSONArray("markers")
+        val markers = if (markerArr == null) emptyList() else List(markerArr.length()) { markerArr.getLong(it) }
+        val canvas = runCatching { CanvasAspect.valueOf(o.optString("canvas")) }
+            .getOrDefault(CanvasAspect.LANDSCAPE_16_9)
         return Project(
             id = o.getString("id"),
             name = o.optString("name", "Untitled"),
             createdAt = o.optLong("createdAt"),
             updatedAt = o.optLong("updatedAt"),
-            timeline = Timeline(List(arr.length()) { clipFromJson(arr.getJSONObject(it)) }),
+            canvas = canvas,
+            markers = markers,
+            timeline = timeline,
         )
     }
 }

@@ -3,13 +3,8 @@ package com.djvdoedit.render.export
 import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.Uri
-
-enum class ExportAspect(val label: String) {
-    AUTO("Auto (match first clip)"),
-    LANDSCAPE_16_9("16:9 Landscape"),
-    PORTRAIT_9_16("9:16 Portrait"),
-    SQUARE_1_1("1:1 Square"),
-}
+import com.djvdoedit.domain.model.CanvasAspect
+import kotlin.math.roundToInt
 
 data class OutputSize(val width: Int, val height: Int)
 
@@ -19,18 +14,13 @@ object ExportSpec {
      * @param shortSide quality: the shorter edge of the output in pixels (720 or 1080).
      * Both dimensions are forced to be even, as H.264 encoders require.
      */
-    fun sizeFor(aspect: ExportAspect, shortSide: Int, firstClipPortrait: Boolean): OutputSize {
+    fun sizeFor(canvas: CanvasAspect, shortSide: Int): OutputSize {
         val short = shortSide.even()
-        val long = (shortSide * 16 / 9).even()
-        val resolved = when (aspect) {
-            ExportAspect.AUTO -> if (firstClipPortrait) ExportAspect.PORTRAIT_9_16 else ExportAspect.LANDSCAPE_16_9
-            else -> aspect
-        }
-        return when (resolved) {
-            ExportAspect.LANDSCAPE_16_9 -> OutputSize(long, short)
-            ExportAspect.PORTRAIT_9_16 -> OutputSize(short, long)
-            ExportAspect.SQUARE_1_1 -> OutputSize(short, short)
-            ExportAspect.AUTO -> OutputSize(long, short) // unreachable, kept for exhaustiveness
+        val long = (shortSide * maxOf(canvas.w, canvas.h).toFloat() / minOf(canvas.w, canvas.h)).roundToInt().even()
+        return when {
+            canvas.w > canvas.h -> OutputSize(long, short)
+            canvas.w < canvas.h -> OutputSize(short, long)
+            else -> OutputSize(short, short)
         }
     }
 

@@ -21,7 +21,7 @@ app/src/main/java/com/djvdoedit/
 
 ## Performance design
 
-- Preview decoding runs on ExoPlayer's playback thread; the preview surface is capped at 720p.
+- Preview: one ExoPlayer + TextureView per active layer (max 5 pooled), driven by a shared virtual clock; layer drags update the preview live.
 - Timeline composes only the thumbnail tiles near the viewport (windowed, lazy) — long videos cost the same as short ones.
 - Thumbnails are decoded on a background dispatcher, served from an `LruCache`, and pre-fetched when clips are added.
 - Scrubbing uses keyframe seeks while the finger is down and one exact seek on release.
@@ -31,6 +31,7 @@ app/src/main/java/com/djvdoedit/
 
 - [x] Phase 1 — project scaffold, CI, timeline + preview, trim / split / delete, multi-clip merge, basic export
 - [x] Phase 1.1 — export aspect ratio (auto / 16:9 / 9:16 / 1:1), foreground export notification, per-clip speed (0.25x–4x), export progress restore
-- [ ] Phase 2 — clip reordering, crossfade / slide transitions
+- [x] Phase 1.2 — layer-based editor (one video = one layer, drag to move/trim/reorder with live preview), canvas shapes
+- [ ] Phase 2 — transitions: crossfade / slide transitions
 - [ ] Phase 3 — text overlays, stickers, colour filters / LUT
 - [ ] Phase 4 — audio tracks, volume mixing, fades, mute original

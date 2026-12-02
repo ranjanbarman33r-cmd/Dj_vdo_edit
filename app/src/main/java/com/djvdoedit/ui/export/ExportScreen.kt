@@ -39,7 +39,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.djvdoedit.render.export.ExportAspect
 import kotlin.math.roundToInt
 
 private val Resolutions = listOf(720 to "HD 720p", 1080 to "Full HD 1080p")
@@ -49,17 +48,16 @@ fun ExportScreen(vm: ExportViewModel, onBack: () -> Unit) {
     val context = LocalContext.current
     val state by vm.state.collectAsStateWithLifecycle()
     var height by remember { mutableIntStateOf(720) }
-    var aspect by remember { mutableStateOf(ExportAspect.AUTO) }
 
     // Only Android 9 and below need a runtime permission to write into the shared Movies folder.
     val writePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        if (ok) vm.start(height, aspect)
+        if (ok) vm.start(height)
     }
     fun checkWriteThenStart() {
         val needsPermission = Build.VERSION.SDK_INT < 29 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
             PackageManager.PERMISSION_GRANTED
-        if (needsPermission) writePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE) else vm.start(height, aspect)
+        if (needsPermission) writePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE) else vm.start(height)
     }
     // Android 13+: ask for notification permission (progress notification). The export runs even if denied.
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -97,15 +95,9 @@ fun ExportScreen(vm: ExportViewModel, onBack: () -> Unit) {
                             Text(label)
                         }
                     }
-                    Text("Aspect ratio", style = MaterialTheme.typography.titleMedium)
-                    ExportAspect.entries.forEach { option ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            RadioButton(selected = aspect == option, onClick = { aspect = option })
-                            Text(option.label)
-                        }
-                    }
                     Text(
-                        "Rendered in the background with the hardware encoder. You can leave this screen while it works.",
+                        "The frame shape comes from the project canvas (change it with the ⚙ button in the editor). " +
+                            "Rendered in the background with the hardware encoder; you can leave this screen while it works.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
