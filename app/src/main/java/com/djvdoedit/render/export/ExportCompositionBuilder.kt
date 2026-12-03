@@ -44,7 +44,7 @@ object ExportCompositionBuilder {
             val items = byStart.map { clipItem(it, null) }
             Composition.Builder(EditedMediaItemSequence.Builder(items).build())
         } else {
-            val spacer = transparentSpacer(context)
+            val spacer = transparentSpacer(context, size)
             // `layers` is bottom -> top, which becomes the sequence order.
             val sequences = layers.map { layer ->
                 val items = ArrayList<EditedMediaItem>()
@@ -59,7 +59,7 @@ object ExportCompositionBuilder {
             .build()
     }
 
-    internal fun clipItem(layer: Layer, fit: Presentation?): EditedMediaItem {
+    internal fun clipItem(layer: Layer, fit: Presentation?, removeAudio: Boolean = false): EditedMediaItem {
         val clip = layer.clip
         val mediaItem = MediaItem.Builder()
             .setUri(clip.uri)
@@ -83,8 +83,9 @@ object ExportCompositionBuilder {
         }
         if (fit != null) video += fit
 
-        val builder = EditedMediaItem.Builder(mediaItem)
-        if (audio.isNotEmpty() || video.isNotEmpty()) builder.setEffects(Effects(audio, video))
+        val builder = EditedMediaItem.Builder(mediaItem).setRemoveAudio(removeAudio)
+        val audioEffects: List<AudioProcessor> = if (removeAudio) emptyList() else audio
+        if (audioEffects.isNotEmpty() || video.isNotEmpty()) builder.setEffects(Effects(audioEffects, video))
         return builder.build()
     }
 
@@ -94,11 +95,15 @@ object ExportCompositionBuilder {
             .setFrameRate(SPACER_FRAME_RATE)
             .build()
 
-    /** A tiny fully transparent PNG, used to delay layers that don't start at time 0. */
-    internal fun transparentSpacer(context: Context): Uri {
-        val file = File(context.cacheDir, "spacer_transparent.png")
+    /**
+     * A fully transparent PNG, used to delay layers that don't start at time 0.
+     * It has the OUTPUT size on purpose: the compositor takes its canvas size from the first input,
+     * so a tiny spacer would shrink the whole composited frame.
+     */
+    internal fun transparentSpacer(context: Context, size: OutputSize): Uri {
+        val file = File(context.cacheDir, "spacer_${size.width}x${size.height}.png")
         if (!file.exists() || file.length() == 0L) {
-            val bitmap = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
+            val bitmap = Bitmap.createBitmap(size.width, size.height, Bitmap.Config.ARGB_8888)
             bitmap.eraseColor(Color.TRANSPARENT)
             file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
             bitmap.recycle()

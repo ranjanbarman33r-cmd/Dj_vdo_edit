@@ -55,6 +55,10 @@ class LayerPreviewEngine(private val context: Context, private val cache: Render
     private var cachedCount = 0
     private var lastChunk = -1
 
+    // live-mode buffering hold
+    private var holding = false
+    private var holdStart = 0L
+
     /** True while the preview comes from pre-rendered chunks (one surface) instead of live layer players. */
     var cachedMode by mutableStateOf(false)
         private set
@@ -116,6 +120,8 @@ class LayerPreviewEngine(private val context: Context, private val cache: Render
     fun pause() {
         if (!isPlaying && slots.values.none { it.player.playWhenReady } && cachedPlayer?.playWhenReady != true) return
         isPlaying = false
+        holding = false
+        holdStart = 0L
         Choreographer.getInstance().removeFrameCallback(frameCallback)
         slots.values.forEach { it.player.playWhenReady = false }
         cachedPlayer?.playWhenReady = false
@@ -170,7 +176,39 @@ class LayerPreviewEngine(private val context: Context, private val cache: Render
         baseRealtime = SystemClock.elapsedRealtime()
     }
 
+    /**
+     * Live mode: while any layer that should be on screen is still buffering (just seeked, or still
+     * opening), the shared clock and the other players wait for it. Without this the clock runs ahead,
+     * the drift check seeks again, that buffers again... and the video creeps forward in tiny jumps.
+     */
+    private fun holdForBuffering(): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        val waiting = layers.any { layer ->
+            layer.visible && layer.isActiveAt(positionMs) &&
+                slots[layer.id]?.player?.let { it.playbackState != Player.STATE_READY } == true
+        }
+        if (!waiting) {
+            holdStart = 0L
+            if (holding) {
+                holding = false
+                rebaseClock()
+                slots.values.forEach { it.player.playWhenReady = true }
+            }
+            return false
+        }
+        if (holdStart == 0L) holdStart = now
+        // Never freeze forever on a player that fails to start.
+        if (now - holdStart > MAX_HOLD_MS) return false
+        if (!holding) {
+            holding = true
+            slots.values.forEach { it.player.playWhenReady = false }
+        }
+        rebaseClock()
+        return true
+    }
+
     private fun tick() {
+        if (!cachedMode && holdForBuffering()) return
         val pos = if (cachedMode) cachedClockMs() else baseMs + (SystemClock.elapsedRealtime() - baseRealtime)
         if (pos >= totalMs) {
             positionMs = totalMs
@@ -344,7 +382,7 @@ class LayerPreviewEngine(private val context: Context, private val cache: Render
                 slot.needsSeek = false
                 slot.lastSeekAt = now
             }
-            if (player.playWhenReady != isPlaying) player.playWhenReady = isPlaying
+            if (!holding && player.playWhenReady != isPlaying) player.playWhenReady = isPlaying
         } else {
             // Warming up for a layer that starts soon: wait on its first frame, paused.
             if (player.playWhenReady) player.playWhenReady = false
@@ -364,6 +402,7 @@ class LayerPreviewEngine(private val context: Context, private val cache: Render
         const val IDLE_DRIFT_MS = 60L
         const val SEEK_COOLDOWN_MS = 600L
         const val MAX_PLAYLIST = 40
+        const val MAX_HOLD_MS = 3000L
         const val PREVIEW_MAX_WIDTH = 1280
         const val PREVIEW_MAX_HEIGHT = 720
     }

@@ -2,6 +2,7 @@ package com.djvdoedit.render.cache
 
 import android.content.Context
 import android.net.Uri
+import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -90,6 +91,10 @@ class RenderCache(private val context: Context, private val scope: CoroutineScop
 
     /** Bumped whenever the ready/rendering state changes; UI reads it to redraw the line. */
     var version by mutableIntStateOf(0)
+        private set
+
+    /** Last render error (for diagnostics shown in the quality dialog). */
+    var lastError by mutableStateOf<String?>(null)
         private set
 
     /** Chunk currently being rendered, or -1. */
@@ -256,13 +261,27 @@ class RenderCache(private val context: Context, private val scope: CoroutineScop
         bump()
         val startedAt = System.nanoTime()
         val ok = try {
-            withTimeout(RENDER_TIMEOUT_MS) { runTransformer(buildChunk(touching, w0, w1, size), tmp, size) }
+            withTimeout(RENDER_TIMEOUT_MS) {
+                var error = runTransformer(buildChunk(touching, w0, w1, size, withAudio = true), tmp, size)
+                if (error != null) {
+                    // Fallback: a video-only chunk (silent) is better than no cached chunk.
+                    Log.w(TAG, "chunk $index failed with audio: $error")
+                    tmp.delete()
+                    val retry = runTransformer(buildChunk(touching, w0, w1, size, withAudio = false), tmp, size)
+                    if (retry != null) error = "$error | video-only: $retry"
+                    else error = null
+                }
+                lastError = error
+                if (error != null) Log.w(TAG, "chunk $index failed: $error")
+                error == null
+            }
         } catch (e: CancellationException) {
             tmp.delete()
             if (activeHash == hash) { activeHash = null; renderingChunk = -1; bump() }
             // A timeout surfaces as TimeoutCancellationException; a real cancel must propagate.
             if (e is kotlinx.coroutines.TimeoutCancellationException) { failed += hash; false } else throw e
         } catch (e: Exception) {
+            lastError = e.message ?: e.javaClass.simpleName
             false
         }
         activeTransformer = null
@@ -291,30 +310,34 @@ class RenderCache(private val context: Context, private val scope: CoroutineScop
         }
     }
 
-    private fun buildChunk(touching: List<Layer>, w0: Long, w1: Long, size: OutputSize): Composition {
+    private fun buildChunk(touching: List<Layer>, w0: Long, w1: Long, size: OutputSize, withAudio: Boolean): Composition {
         val fit = Presentation.createForWidthAndHeight(size.width, size.height, Presentation.LAYOUT_SCALE_TO_FIT)
         val slices = touching.mapNotNull { slice(it, w0, w1) }
         require(slices.isNotEmpty()) { "Empty chunk" }
 
+        // The last chunk of the timeline is shorter than CHUNK_MS.
+        val windowMs = minOf(CHUNK_MS, (timeline.layers.filter { it.visible }.maxOfOrNull { it.endMs } ?: w1) - w0)
         val single = slices.singleOrNull()
-        val coversWindow = single != null && single.startMs <= 0L && single.durationMs >= (w1 - w0) - 30L
+        val coversWindow = single != null && single.startMs <= 0L && single.durationMs >= windowMs - 30L
         val builder = if (coversWindow) {
             // Common case: one layer fills the chunk. Same reliable path as a normal export.
-            Composition.Builder(EditedMediaItemSequence.Builder(listOf(ExportCompositionBuilder.clipItem(single!!, null))).build())
+            Composition.Builder(
+                EditedMediaItemSequence.Builder(listOf(ExportCompositionBuilder.clipItem(single!!, null, !withAudio))).build(),
+            )
         } else {
-            // Several layers or a gap: a full-length transparent base keeps the chunk exactly CHUNK_MS long,
-            // and every layer is delayed by a transparent still so it lands at the right moment.
-            val spacer = ExportCompositionBuilder.transparentSpacer(context)
-            val windowMs = minOf(CHUNK_MS, (timeline.layers.filter { it.visible }.maxOfOrNull { it.endMs } ?: w1) - w0)
+            // Several layers or a gap: a full-length transparent base (output-sized, so the compositor canvas
+            // is the right size) keeps the chunk exactly as long as the window, and every layer is delayed
+            // by a transparent still so it lands at the right moment.
+            val spacer = ExportCompositionBuilder.transparentSpacer(context, size)
             val sequences = ArrayList<EditedMediaItemSequence>()
             sequences += EditedMediaItemSequence.Builder(listOf(ExportCompositionBuilder.spacerItem(spacer, windowMs))).build()
             for (layer in slices) {
                 val items = ArrayList<EditedMediaItem>()
                 if (layer.startMs > 0L) items += ExportCompositionBuilder.spacerItem(spacer, layer.startMs)
-                items += ExportCompositionBuilder.clipItem(layer, fit)
+                items += ExportCompositionBuilder.clipItem(layer, fit, !withAudio)
                 sequences += EditedMediaItemSequence.Builder(items).build()
             }
-            Composition.Builder(sequences).experimentalSetForceAudioTrack(true)
+            Composition.Builder(sequences).also { if (withAudio) it.experimentalSetForceAudioTrack(true) }
         }
         return builder.setEffects(Effects(emptyList<AudioProcessor>(), listOf(fit))).build()
     }
@@ -333,7 +356,8 @@ class RenderCache(private val context: Context, private val scope: CoroutineScop
         )
     }
 
-    private suspend fun runTransformer(composition: Composition, out: File, size: OutputSize): Boolean =
+    /** Runs one render; returns null on success or an error description. */
+    private suspend fun runTransformer(composition: Composition, out: File, size: OutputSize): String? =
         suspendCancellableCoroutine { cont ->
             val bitrate = (size.width * size.height * 30 * 0.2).roundToInt().coerceAtLeast(1_000_000)
             val encoder = DefaultEncoderFactory.Builder(context)
@@ -350,11 +374,11 @@ class RenderCache(private val context: Context, private val scope: CoroutineScop
                 .setEncoderFactory(encoder)
                 .addListener(object : Transformer.Listener {
                     override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                        if (cont.isActive) cont.resume(true)
+                        if (cont.isActive) cont.resume(null)
                     }
 
                     override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
-                        if (cont.isActive) cont.resume(false)
+                        if (cont.isActive) cont.resume("${exportException.errorCodeName}: ${exportException.message}".take(300))
                     }
                 })
                 .build()
@@ -363,7 +387,7 @@ class RenderCache(private val context: Context, private val scope: CoroutineScop
             try {
                 transformer.start(composition, out.absolutePath)
             } catch (e: Exception) {
-                if (cont.isActive) cont.resume(false)
+                if (cont.isActive) cont.resume("start failed: ${e.message}")
             }
         }
 
@@ -404,7 +428,8 @@ class RenderCache(private val context: Context, private val scope: CoroutineScop
 
     companion object {
         const val CHUNK_MS = 2000L
-        private const val HASH_VERSION = 1
+        private const val TAG = "RenderCache"
+        private const val HASH_VERSION = 2
         private const val MIN_SLICE_MS = 60L
         private const val RENDER_TIMEOUT_MS = 90_000L
         private const val MAX_CACHE_BYTES = 800L * 1024 * 1024

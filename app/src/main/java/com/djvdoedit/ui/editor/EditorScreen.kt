@@ -234,6 +234,7 @@ fun EditorScreen(
                     QualityDialog(
                         current = quality,
                         effectiveSide = cache.effectiveShortSide,
+                        error = cache.lastError,
                         onPick = {
                             quality = it
                             prefs.edit().putString("preview_quality", it.name).apply()
@@ -496,6 +497,7 @@ private fun formatSpeed(speed: Float): String =
 private fun QualityDialog(
     current: PreviewQuality,
     effectiveSide: Int,
+    error: String?,
     onPick: (PreviewQuality) -> Unit,
     onClear: () -> Unit,
     onDismiss: () -> Unit,
@@ -522,6 +524,14 @@ private fun QualityDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 8.dp),
                 )
+                if (error != null) {
+                    Text(
+                        "Last render error: $error",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
