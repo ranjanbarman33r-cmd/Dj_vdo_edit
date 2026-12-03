@@ -53,6 +53,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,6 +74,9 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.djvdoedit.domain.model.CanvasAspect
 import com.djvdoedit.domain.model.Layer
+import com.djvdoedit.domain.model.Timeline
+import com.djvdoedit.render.cache.PreviewQuality
+import com.djvdoedit.render.cache.RenderCache
 import com.djvdoedit.render.preview.LayerPreviewEngine
 import com.djvdoedit.render.thumbnail.ThumbnailLoader
 import com.djvdoedit.ui.theme.EditorPalette
@@ -93,8 +97,18 @@ fun EditorScreen(
     val state by vm.state.collectAsStateWithLifecycle()
 
     // The preview engine owns one player per active layer; it is created and released with this screen.
-    val engine = remember { LayerPreviewEngine(context) }
-    DisposableEffect(engine) { onDispose { engine.release() } }
+    val scope = rememberCoroutineScope()
+    val cache = remember { RenderCache(context.applicationContext, scope) }
+    val engine = remember { LayerPreviewEngine(context, cache) }
+    DisposableEffect(engine) {
+        onDispose {
+            engine.release()
+            cache.release()
+        }
+    }
+    val prefs = remember { context.getSharedPreferences("editor_prefs", android.content.Context.MODE_PRIVATE) }
+    var quality by remember { mutableStateOf(PreviewQuality.fromName(prefs.getString("preview_quality", null))) }
+    var qualityOpen by remember { mutableStateOf(false) }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { engine.pause() }
     val zoom = remember { TimelineZoom() }
 
@@ -103,7 +117,12 @@ fun EditorScreen(
     val selected = layers.firstOrNull { it.id == state.selectedLayerId }
 
     // Every change to the layers (including each step of a drag) goes straight to the preview.
-    LaunchedEffect(layers) { engine.setLayers(layers) }
+    // The cache must know the new layers before the engine looks for ready chunks.
+    val canvas = project?.canvas
+    LaunchedEffect(layers, canvas, quality) {
+        if (canvas != null) cache.update(Timeline(layers), canvas, quality)
+        engine.setLayers(layers)
+    }
 
     LaunchedEffect(pickedClipsJson) {
         if (pickedClipsJson != null) {
@@ -112,7 +131,7 @@ fun EditorScreen(
         }
     }
 
-    val actions = remember(vm, engine) {
+    val actions = remember(vm, engine, cache) {
         TimelineActions(
             onSelect = vm::select,
             onToggleVisible = vm::toggleVisible,
@@ -121,6 +140,7 @@ fun EditorScreen(
             // While a layer is being dragged the preview uses fast keyframe seeks, then one exact seek on release.
             onBeginGesture = {
                 engine.beginScrub()
+                cache.pauseRendering()
                 vm.beginGesture()
             },
             onMove = vm::liveMove,
@@ -130,6 +150,7 @@ fun EditorScreen(
             onEndGesture = {
                 vm.endGesture()
                 engine.endScrub()
+                cache.resumeRendering()
             },
         )
     }
@@ -160,6 +181,8 @@ fun EditorScreen(
                     EditorTopBar(
                         name = project.name,
                         onRename = vm::rename,
+                        qualityLabel = if (quality == PreviewQuality.AUTO) "Auto" else "${quality.shortSide}p",
+                        onQuality = { qualityOpen = true },
                         onExit = onBack,
                         onSettings = { settingsOpen = true },
                         onExport = { vm.flushSave(onExport) },
@@ -190,6 +213,7 @@ fun EditorScreen(
                         markers = project.markers,
                         engine = engine,
                         zoom = zoom,
+                        cache = cache,
                         thumbnails = thumbnails,
                         actions = actions,
                         onAdd = onAddClips,
@@ -203,6 +227,20 @@ fun EditorScreen(
                         onSplit = { vm.splitSelectedAt(engine.positionMs) },
                         onDelete = vm::deleteSelected,
                         onMarker = { vm.toggleMarker(engine.positionMs, (14_000f / zoom.dpPerSecond).toLong()) },
+                    )
+                }
+
+                if (qualityOpen) {
+                    QualityDialog(
+                        current = quality,
+                        effectiveSide = cache.effectiveShortSide,
+                        onPick = {
+                            quality = it
+                            prefs.edit().putString("preview_quality", it.name).apply()
+                            qualityOpen = false
+                        },
+                        onClear = cache::clear,
+                        onDismiss = { qualityOpen = false },
                     )
                 }
 
@@ -224,6 +262,8 @@ fun EditorScreen(
 private fun EditorTopBar(
     name: String,
     onRename: (String) -> Unit,
+    qualityLabel: String,
+    onQuality: () -> Unit,
     onExit: () -> Unit,
     onSettings: () -> Unit,
     onExport: () -> Unit,
@@ -258,6 +298,9 @@ private fun EditorTopBar(
                 }
             },
         )
+        TextButton(onClick = onQuality) {
+            Text(qualityLabel, color = EditorPalette.Accent, fontSize = 13.sp)
+        }
         IconButton(onClick = onSettings) {
             Icon(Icons.Filled.Settings, contentDescription = "Project settings", tint = EditorPalette.Icon)
         }
@@ -282,9 +325,18 @@ private fun PreviewArea(layers: List<Layer>, canvas: CanvasAspect, engine: Layer
                 .clipToBounds()
                 .background(Color.Black),
         ) {
-            for (layer in layers) {
-                if (layer.visible && layer.id in engine.slotIds) {
-                    key(layer.id) { LayerSurface(layer, engine) }
+            if (engine.cachedMode) {
+                // Pre-rendered chunks: one surface, already composited, effects and speed baked in.
+                AndroidView(
+                    factory = { ctx -> TextureView(ctx).also { engine.attachCachedView(it) } },
+                    modifier = Modifier.fillMaxSize(),
+                    onRelease = { engine.detachCachedView(it) },
+                )
+            } else {
+                for (layer in layers) {
+                    if (layer.visible && layer.id in engine.slotIds) {
+                        key(layer.id) { LayerSurface(layer, engine) }
+                    }
                 }
             }
         }
@@ -439,6 +491,43 @@ private fun formatSpeed(speed: Float): String =
     if (speed % 1f == 0f) "${speed.toInt()}x" else "${speed}x"
 
 // ---------------------------------------------------------------------------------------- dialogs
+
+@Composable
+private fun QualityDialog(
+    current: PreviewQuality,
+    effectiveSide: Int,
+    onPick: (PreviewQuality) -> Unit,
+    onClear: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Preview quality") },
+        text = {
+            Column {
+                PreviewQuality.entries.forEach { option ->
+                    Row(
+                        Modifier.fillMaxWidth().clickable { onPick(option) }.padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = option == current, onClick = null)
+                        val label = if (option == PreviewQuality.AUTO) "Auto (now ${effectiveSide}p)" else option.label
+                        Text(label, modifier = Modifier.padding(start = 12.dp), style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+                Text(
+                    "Lower quality renders faster and plays smoother. Changing it re-renders the preview " +
+                        "(the line under each layer turns grey, then green). Export quality is not affected.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
+        dismissButton = { TextButton(onClick = onClear) { Text("Clear cache") } },
+    )
+}
 
 @Composable
 private fun CanvasDialog(current: CanvasAspect, onPick: (CanvasAspect) -> Unit, onDismiss: () -> Unit) {

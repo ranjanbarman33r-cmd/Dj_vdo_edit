@@ -1,6 +1,7 @@
 package com.djvdoedit.render.preview
 
 import android.content.Context
+import android.net.Uri
 import android.os.SystemClock
 import android.view.Choreographer
 import android.view.TextureView
@@ -16,6 +17,7 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import com.djvdoedit.domain.model.Layer
+import com.djvdoedit.render.cache.RenderCache
 import kotlin.math.abs
 
 /**
@@ -31,7 +33,7 @@ import kotlin.math.abs
  *
  * Everything here must be called on the main thread.
  */
-class LayerPreviewEngine(private val context: Context) {
+class LayerPreviewEngine(private val context: Context, private val cache: RenderCache? = null) {
 
     private class Slot(val layerId: String, val player: ExoPlayer) {
         var uri: String? = null
@@ -45,6 +47,17 @@ class LayerPreviewEngine(private val context: Context) {
     private var layers: List<Layer> = emptyList()
     private var totalMs = 0L
     private var seekParams = SeekParameters.EXACT
+
+    // cached playback: one player plays consecutive pre-rendered chunks
+    private var cachedPlayer: ExoPlayer? = null
+    private var cachedView: TextureView? = null
+    private var cachedFirst = 0
+    private var cachedCount = 0
+    private var lastChunk = -1
+
+    /** True while the preview comes from pre-rendered chunks (one surface) instead of live layer players. */
+    var cachedMode by mutableStateOf(false)
+        private set
 
     // virtual master clock
     private var baseMs = 0L
@@ -78,12 +91,15 @@ class LayerPreviewEngine(private val context: Context) {
         layers = newLayers
         totalMs = newLayers.maxOfOrNull { it.endMs } ?: 0L
         if (positionMs > totalMs) positionMs = totalMs
+        cachedCount = 0 // chunk files may have changed: rebuild the playlist on next use
+        lastChunk = -1
         reconcile(forceSeek = true)
     }
 
     fun seekTo(timelineMs: Long) {
         positionMs = timelineMs.coerceIn(0L, totalMs)
         if (isPlaying) rebaseClock()
+        lastChunk = -1
         reconcile(forceSeek = true)
     }
 
@@ -92,15 +108,17 @@ class LayerPreviewEngine(private val context: Context) {
         if (positionMs >= totalMs - 30L) positionMs = 0L
         isPlaying = true
         rebaseClock()
+        lastChunk = -1
         reconcile(forceSeek = true)
         Choreographer.getInstance().postFrameCallback(frameCallback)
     }
 
     fun pause() {
-        if (!isPlaying && slots.values.none { it.player.playWhenReady }) return
+        if (!isPlaying && slots.values.none { it.player.playWhenReady } && cachedPlayer?.playWhenReady != true) return
         isPlaying = false
         Choreographer.getInstance().removeFrameCallback(frameCallback)
         slots.values.forEach { it.player.playWhenReady = false }
+        cachedPlayer?.playWhenReady = false
     }
 
     /** While the finger is scrubbing, snap to keyframes for instant response. */
@@ -125,8 +143,20 @@ class LayerPreviewEngine(private val context: Context) {
         slots[layerId]?.player?.clearVideoTextureView(view)
     }
 
+    fun attachCachedView(view: TextureView) {
+        cachedView = view
+        cachedPlayer?.setVideoTextureView(view)
+    }
+
+    fun detachCachedView(view: TextureView) {
+        if (cachedView === view) cachedView = null
+        cachedPlayer?.clearVideoTextureView(view)
+    }
+
     fun release() {
         pause()
+        cachedPlayer?.release()
+        cachedPlayer = null
         slots.values.forEach { it.player.release() }
         slots.clear()
         views.clear()
@@ -141,7 +171,7 @@ class LayerPreviewEngine(private val context: Context) {
     }
 
     private fun tick() {
-        val pos = baseMs + (SystemClock.elapsedRealtime() - baseRealtime)
+        val pos = if (cachedMode) cachedClockMs() else baseMs + (SystemClock.elapsedRealtime() - baseRealtime)
         if (pos >= totalMs) {
             positionMs = totalMs
             pause()
@@ -149,17 +179,42 @@ class LayerPreviewEngine(private val context: Context) {
             return
         }
         positionMs = pos
+        if (cachedMode && cachedPlayer?.playbackState == Player.STATE_ENDED) rebaseClock()
         reconcile(forceSeek = false)
+    }
+
+    /** Timeline position according to the cached player (audio is the master clock there). */
+    private fun cachedClockMs(): Long {
+        val p = cachedPlayer ?: return positionMs
+        val chunk = cachedFirst + p.currentMediaItemIndex
+        val offset = p.currentPosition.coerceIn(0L, RenderCache.CHUNK_MS - 1)
+        return if (p.playbackState == Player.STATE_ENDED) (cachedFirst + cachedCount) * RenderCache.CHUNK_MS
+        else chunk * RenderCache.CHUNK_MS + offset
     }
 
     private fun applySeekParameters(params: SeekParameters) {
         seekParams = params
         slots.values.forEach { it.player.setSeekParameters(params) }
+        cachedPlayer?.setSeekParameters(params)
     }
 
     /** Brings the pool of players in line with the layers and the playhead. */
     private fun reconcile(forceSeek: Boolean) {
         val pos = positionMs
+        if (cache != null) {
+            cache.setPlayhead(pos)
+            val idx = cache.chunkAt(pos)
+            val usable = cache.isReady(idx) && pos < totalMs
+            // Entering cached mode mid-playback only happens on a chunk boundary, to avoid a hitch inside a chunk.
+            val mayEnter = !isPlaying || idx != lastChunk
+            if (usable && (cachedMode || mayEnter)) {
+                enterOrSyncCached(pos, idx, forceSeek)
+                lastChunk = idx
+                return
+            }
+            if (cachedMode) leaveCached()
+            lastChunk = idx
+        }
         val visible = layers.filter { it.visible }
         val active = visible.filter { it.isActiveAt(pos) }.asReversed() // top layer first: it gets a player first
         val upcoming = visible.filter { it.startMs > pos && it.startMs - pos <= PREWARM_MS }.sortedBy { it.startMs }
@@ -181,6 +236,65 @@ class LayerPreviewEngine(private val context: Context) {
             configure(slot, layer, pos, forceSeek)
         }
         if (changed) slotIds = slots.keys.toSet()
+    }
+
+    private fun enterOrSyncCached(pos: Long, idx: Int, forceSeek: Boolean) {
+        val cache = cache ?: return
+        if (!cachedMode) {
+            // Free the live decoders: the cached player is all that is needed now.
+            slots.values.forEach { it.player.release() }
+            slots.clear()
+            slotIds = emptySet()
+            cachedMode = true
+        }
+        val player = cachedPlayer ?: createCachedPlayer().also { cachedPlayer = it }
+        val offset = (pos - idx * RenderCache.CHUNK_MS).coerceIn(0L, RenderCache.CHUNK_MS - 1)
+        val inRange = cachedCount > 0 && idx >= cachedFirst && idx < cachedFirst + cachedCount
+        var rebuilt = false
+        if (!inRange) {
+            val items = ArrayList<MediaItem>()
+            var i = idx
+            while (items.size < MAX_PLAYLIST) {
+                val file = cache.fileFor(i) ?: break
+                items += MediaItem.fromUri(Uri.fromFile(file))
+                i++
+            }
+            if (items.isEmpty()) return
+            player.setMediaItems(items, 0, offset)
+            player.prepare()
+            cachedFirst = idx
+            cachedCount = items.size
+            rebuilt = true
+        } else if (forceSeek) {
+            player.seekTo(idx - cachedFirst, offset)
+        }
+        // Chunks that finished rendering while this playlist plays are appended on the fly.
+        while (cachedCount < MAX_PLAYLIST) {
+            val file = cache.fileFor(cachedFirst + cachedCount) ?: break
+            player.addMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
+            cachedCount++
+        }
+        if (player.playWhenReady != isPlaying) player.playWhenReady = isPlaying
+        @Suppress("UNUSED_VARIABLE") val unused = rebuilt
+    }
+
+    private fun leaveCached() {
+        cachedPlayer?.let {
+            it.playWhenReady = false
+            it.clearMediaItems()
+        }
+        cachedCount = 0
+        cachedMode = false
+        rebaseClock()
+    }
+
+    private fun createCachedPlayer(): ExoPlayer {
+        val loadControl = DefaultLoadControl.Builder().setBufferDurationsMs(2000, 6000, 250, 500).build()
+        return ExoPlayer.Builder(context).setLoadControl(loadControl).build().apply {
+            setSeekParameters(seekParams)
+            playWhenReady = false
+            cachedView?.let { setVideoTextureView(it) }
+        }
     }
 
     private fun createSlot(layer: Layer): Slot {
@@ -249,6 +363,7 @@ class LayerPreviewEngine(private val context: Context) {
         const val PLAY_DRIFT_MS = 300L
         const val IDLE_DRIFT_MS = 60L
         const val SEEK_COOLDOWN_MS = 600L
+        const val MAX_PLAYLIST = 40
         const val PREVIEW_MAX_WIDTH = 1280
         const val PREVIEW_MAX_HEIGHT = 720
     }

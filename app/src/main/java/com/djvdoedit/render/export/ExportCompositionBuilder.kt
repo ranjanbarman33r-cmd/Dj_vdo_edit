@@ -59,7 +59,7 @@ object ExportCompositionBuilder {
             .build()
     }
 
-    private fun clipItem(layer: Layer, fit: Presentation?): EditedMediaItem {
+    internal fun clipItem(layer: Layer, fit: Presentation?): EditedMediaItem {
         val clip = layer.clip
         val mediaItem = MediaItem.Builder()
             .setUri(clip.uri)
@@ -88,14 +88,14 @@ object ExportCompositionBuilder {
         return builder.build()
     }
 
-    private fun spacerItem(uri: Uri, durationMs: Long): EditedMediaItem =
+    internal fun spacerItem(uri: Uri, durationMs: Long): EditedMediaItem =
         EditedMediaItem.Builder(MediaItem.fromUri(uri))
             .setDurationUs(durationMs * 1000L)
             .setFrameRate(SPACER_FRAME_RATE)
             .build()
 
     /** A tiny fully transparent PNG, used to delay layers that don't start at time 0. */
-    private fun transparentSpacer(context: Context): Uri {
+    internal fun transparentSpacer(context: Context): Uri {
         val file = File(context.cacheDir, "spacer_transparent.png")
         if (!file.exists() || file.length() == 0L) {
             val bitmap = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)

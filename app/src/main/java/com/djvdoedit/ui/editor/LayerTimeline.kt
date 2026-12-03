@@ -81,6 +81,8 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.djvdoedit.domain.model.Layer
+import com.djvdoedit.render.cache.ChunkState
+import com.djvdoedit.render.cache.RenderCache
 import com.djvdoedit.render.preview.LayerPreviewEngine
 import com.djvdoedit.render.thumbnail.ThumbnailLoader
 import com.djvdoedit.ui.common.formatTimecode
@@ -148,6 +150,7 @@ fun LayerTimeline(
     markers: List<Long>,
     engine: LayerPreviewEngine,
     zoom: TimelineZoom,
+    cache: RenderCache?,
     thumbnails: ThumbnailLoader,
     actions: TimelineActions,
     onAdd: () -> Unit,
@@ -260,6 +263,7 @@ fun LayerTimeline(
                                 centerPx = centerPx,
                                 pxPerMs = pxPerMs,
                                 engine = engine,
+                                cache = cache,
                                 thumbnails = thumbnails,
                                 actions = actions,
                             )
@@ -348,6 +352,11 @@ private fun TimePill(engine: LayerPreviewEngine, modifier: Modifier) {
     )
 }
 
+private val CacheGreen = Color(0xFF39D353)
+private val CacheYellow = Color(0xFFFFC107)
+private val CacheGrey = Color(0xFF8A8D96)
+private val CacheRed = Color(0xFFB04A4A)
+
 // ------------------------------------------------------------------------------------ layer row
 
 @Composable
@@ -358,6 +367,7 @@ private fun LayerRow(
     centerPx: Float,
     pxPerMs: Float,
     engine: LayerPreviewEngine,
+    cache: RenderCache?,
     thumbnails: ThumbnailLoader,
     actions: TimelineActions,
 ) {
@@ -367,7 +377,7 @@ private fun LayerRow(
             .height(RowHeight + RowGap)
             .padding(bottom = RowGap),
     ) {
-        ClipStrip(layer, allLayers, selected, centerPx, pxPerMs, engine, thumbnails, actions, Modifier.fillMaxSize())
+        ClipStrip(layer, allLayers, selected, centerPx, pxPerMs, engine, cache, thumbnails, actions, Modifier.fillMaxSize())
 
         // Eye pill, flush with the left edge.
         Box(
@@ -414,6 +424,7 @@ private fun ClipStrip(
     centerPx: Float,
     pxPerMs: Float,
     engine: LayerPreviewEngine,
+    cache: RenderCache?,
     thumbnails: ThumbnailLoader,
     actions: TimelineActions,
     modifier: Modifier,
@@ -524,6 +535,29 @@ private fun ClipStrip(
             cornerRadius = corner,
             style = Stroke(width = (if (selected) 2.dp else 1.dp).toPx()),
         )
+
+        // Render-cache line: green = pre-rendered (plays smooth), yellow = rendering now, grey = not yet.
+        if (cache != null) {
+            val lineH = 3.dp.toPx()
+            val first = (layer.startMs / RenderCache.CHUNK_MS).toInt()
+            val lastChunk = ((layer.endMs - 1) / RenderCache.CHUNK_MS).toInt()
+            clipRect(visL, 0f, visR, h) {
+                for (i in first..lastChunk) {
+                    val segStart = max(i * RenderCache.CHUNK_MS, layer.startMs)
+                    val segEnd = min((i + 1) * RenderCache.CHUNK_MS, layer.endMs)
+                    val x0 = centerPx + (segStart - engine.positionMs) * pxPerMs
+                    val x1 = centerPx + (segEnd - engine.positionMs) * pxPerMs
+                    if (x1 < visL || x0 > visR) continue
+                    val color = when (cache.state(i)) {
+                        ChunkState.READY -> CacheGreen
+                        ChunkState.RENDERING -> CacheYellow
+                        ChunkState.FAILED -> CacheRed
+                        else -> CacheGrey
+                    }
+                    drawRect(color, Offset(x0, h - lineH), Size((x1 - x0).coerceAtLeast(1f) , lineH))
+                }
+            }
+        }
 
         if (selected) {
             val handleW = 7.dp.toPx()
