@@ -344,6 +344,21 @@ private fun PreviewArea(layers: List<Layer>, canvas: CanvasAspect, engine: Layer
         if (layers.isEmpty()) {
             Text("Tap + to add a video layer", color = EditorPalette.TickMajor)
         }
+        if (engine.waitingForRender) {
+            Column(
+                Modifier
+                    .background(Color(0xB3000000), androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                CircularProgressIndicator(
+                    color = EditorPalette.Accent,
+                    modifier = Modifier.size(26.dp),
+                    strokeWidth = 3.dp,
+                )
+                Text("Rendering preview…", color = Color.White, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+            }
+        }
     }
 }
 

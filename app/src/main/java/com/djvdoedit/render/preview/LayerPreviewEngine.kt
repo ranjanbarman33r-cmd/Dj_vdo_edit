@@ -17,6 +17,7 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import com.djvdoedit.domain.model.Layer
+import com.djvdoedit.render.cache.ChunkState
 import com.djvdoedit.render.cache.RenderCache
 import kotlin.math.abs
 
@@ -54,6 +55,13 @@ class LayerPreviewEngine(private val context: Context, private val cache: Render
     private var cachedFirst = 0
     private var cachedCount = 0
     private var lastChunk = -1
+
+    /**
+     * Playing, but the next part of the preview is not rendered yet. Playback waits (like an After Effects
+     * RAM preview) instead of stuttering through live decoding, and resumes by itself when the chunk is green.
+     */
+    var waitingForRender by mutableStateOf(false)
+        private set
 
     // live-mode buffering hold
     private var holding = false
@@ -120,6 +128,7 @@ class LayerPreviewEngine(private val context: Context, private val cache: Render
     fun pause() {
         if (!isPlaying && slots.values.none { it.player.playWhenReady } && cachedPlayer?.playWhenReady != true) return
         isPlaying = false
+        waitingForRender = false
         holding = false
         holdStart = 0L
         Choreographer.getInstance().removeFrameCallback(frameCallback)
@@ -207,7 +216,45 @@ class LayerPreviewEngine(private val context: Context, private val cache: Render
         return true
     }
 
+    private fun canPlayFrom(idx: Int): Boolean {
+        val cache = cache ?: return true
+        val next = idx + 1
+        if (next >= cache.chunkCount) return true
+        return when (cache.state(next)) {
+            ChunkState.READY, ChunkState.EMPTY, ChunkState.FAILED -> true
+            else -> false // keep one chunk of lead so rendering stays ahead of playback
+        }
+    }
+
+    private fun readyToResume(pos: Long): Boolean {
+        val cache = cache ?: return true
+        if (pos >= totalMs) return true
+        return when (cache.state(cache.chunkAt(pos))) {
+            ChunkState.READY -> canPlayFrom(cache.chunkAt(pos))
+            ChunkState.EMPTY, ChunkState.FAILED -> true
+            else -> false
+        }
+    }
+
+    private fun startWaiting() {
+        waitingForRender = true
+        holding = false
+        slots.values.forEach { it.player.playWhenReady = false }
+        cachedPlayer?.playWhenReady = false
+        cache?.ensureRendering()
+    }
+
     private fun tick() {
+        if (waitingForRender) {
+            cache?.ensureRendering()
+            if (readyToResume(positionMs)) {
+                waitingForRender = false
+                rebaseClock()
+                lastChunk = -1
+                reconcile(forceSeek = true)
+            }
+            return
+        }
         if (!cachedMode && holdForBuffering()) return
         val pos = if (cachedMode) cachedClockMs() else baseMs + (SystemClock.elapsedRealtime() - baseRealtime)
         if (pos >= totalMs) {
@@ -239,16 +286,32 @@ class LayerPreviewEngine(private val context: Context, private val cache: Render
     /** Brings the pool of players in line with the layers and the playhead. */
     private fun reconcile(forceSeek: Boolean) {
         val pos = positionMs
+        var suppressLive = false
         if (cache != null) {
             cache.setPlayhead(pos)
             val idx = cache.chunkAt(pos)
-            val usable = cache.isReady(idx) && pos < totalMs
-            // Entering cached mode mid-playback only happens on a chunk boundary, to avoid a hitch inside a chunk.
-            val mayEnter = !isPlaying || idx != lastChunk
-            if (usable && (cachedMode || mayEnter)) {
-                enterOrSyncCached(pos, idx, forceSeek)
-                lastChunk = idx
-                return
+            val state = if (pos >= totalMs) ChunkState.EMPTY else cache.state(idx)
+            when (state) {
+                ChunkState.READY -> {
+                    // Entering cached mode mid-playback only happens on a chunk boundary, to avoid a hitch inside a chunk.
+                    val mayEnter = !isPlaying || idx != lastChunk || waitingForRender
+                    if (isPlaying && !cachedMode && !canPlayFrom(idx)) {
+                        startWaiting()
+                        return
+                    }
+                    if (cachedMode || mayEnter) {
+                        waitingForRender = false
+                        enterOrSyncCached(pos, idx, forceSeek)
+                        lastChunk = idx
+                        return
+                    }
+                }
+                ChunkState.PENDING, ChunkState.RENDERING -> if (isPlaying) {
+                    startWaiting()
+                    return
+                }
+                ChunkState.EMPTY -> suppressLive = true // nothing on screen here: no decoders needed
+                ChunkState.FAILED -> Unit // rendering failed: fall back to live decoding
             }
             if (cachedMode) leaveCached()
             lastChunk = idx
@@ -256,7 +319,7 @@ class LayerPreviewEngine(private val context: Context, private val cache: Render
         val visible = layers.filter { it.visible }
         val active = visible.filter { it.isActiveAt(pos) }.asReversed() // top layer first: it gets a player first
         val upcoming = visible.filter { it.startMs > pos && it.startMs - pos <= PREWARM_MS }.sortedBy { it.startMs }
-        val wanted = (active + upcoming).take(MAX_SLOTS)
+        val wanted = if (suppressLive) emptyList() else (active + upcoming).take(MAX_SLOTS)
         val wantedIds = wanted.map { it.id }.toHashSet()
 
         var changed = false

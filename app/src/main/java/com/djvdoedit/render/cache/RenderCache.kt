@@ -85,6 +85,7 @@ class RenderCache(private val context: Context, private val scope: CoroutineScop
     private var activeTransformer: Transformer? = null
     private var activeHash: String? = null
     private var paused = false
+    private var editing = false
     private var playheadChunk = 0
     private var renderRatioEma = 0.0
     private var renderedCount = 0
@@ -121,7 +122,8 @@ class RenderCache(private val context: Context, private val scope: CoroutineScop
         timeline = newTimeline
         canvas = newCanvas
         quality = newQuality
-        recompute()
+        // While a layer is being dragged the hashes change every frame; recompute once when it is dropped.
+        if (!editing) recompute()
     }
 
     fun setPlayhead(ms: Long) {
@@ -133,19 +135,26 @@ class RenderCache(private val context: Context, private val scope: CoroutineScop
     /** Stop rendering while the user is dragging (the hashes are changing every frame). */
     fun pauseRendering() {
         paused = true
+        editing = true
         cancelActive()
+        bump()
     }
 
     fun resumeRendering() {
         paused = false
-        kick()
+        editing = false
+        recompute()
     }
+
+    /** Makes sure the background renderer is running (cheap if it already is). */
+    fun ensureRendering() = kick()
 
     fun chunkAt(ms: Long): Int = (ms / CHUNK_MS).toInt().coerceAtLeast(0)
 
     fun state(index: Int): ChunkState {
         @Suppress("UNUSED_VARIABLE") val observe = version
         val hash = hashes.getOrNull(index) ?: return ChunkState.EMPTY
+        if (editing) return ChunkState.PENDING
         return when {
             hash in ready -> ChunkState.READY
             index == renderingChunk -> ChunkState.RENDERING
@@ -155,6 +164,7 @@ class RenderCache(private val context: Context, private val scope: CoroutineScop
     }
 
     fun isReady(index: Int): Boolean {
+        if (editing) return false
         val hash = hashes.getOrNull(index) ?: return false
         return hash in ready
     }
@@ -303,7 +313,7 @@ class RenderCache(private val context: Context, private val scope: CoroutineScop
     private fun onRenderTime(ratio: Double) {
         renderedCount++
         renderRatioEma = if (renderedCount == 1) ratio else renderRatioEma * 0.7 + ratio * 0.3
-        if (quality == PreviewQuality.AUTO && renderedCount >= 3 && renderRatioEma > 3.0 && autoShortSide > 360) {
+        if (quality == PreviewQuality.AUTO && renderedCount >= 2 && renderRatioEma > 1.0 && autoShortSide > 360) {
             autoShortSide = 360
             renderedCount = 0
             recompute()
