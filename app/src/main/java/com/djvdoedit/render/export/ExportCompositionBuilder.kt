@@ -83,8 +83,9 @@ object ExportCompositionBuilder {
         }
         if (fit != null) video += fit
 
-        val builder = EditedMediaItem.Builder(mediaItem).setRemoveAudio(removeAudio)
-        val audioEffects: List<AudioProcessor> = if (removeAudio) emptyList() else audio
+        val noAudio = removeAudio || clip.muted
+        val builder = EditedMediaItem.Builder(mediaItem).setRemoveAudio(noAudio)
+        val audioEffects: List<AudioProcessor> = if (noAudio) emptyList() else audio
         if (audioEffects.isNotEmpty() || video.isNotEmpty()) builder.setEffects(Effects(audioEffects, video))
         return builder.build()
     }

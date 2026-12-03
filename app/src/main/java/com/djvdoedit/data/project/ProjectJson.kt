@@ -21,6 +21,7 @@ object ProjectJson {
         .put("trimStartMs", c.trimStartMs)
         .put("trimEndMs", c.trimEndMs)
         .put("speed", c.speed.toDouble())
+        .put("muted", c.muted)
 
     private fun clipFromJson(o: JSONObject): Clip {
         val source = o.getLong("sourceDurationMs")
@@ -32,6 +33,7 @@ object ProjectJson {
             trimStartMs = o.optLong("trimStartMs", 0L),
             trimEndMs = o.optLong("trimEndMs", source),
             speed = o.optDouble("speed", 1.0).toFloat(),
+            muted = o.optBoolean("muted", false),
         )
     }
 

@@ -21,3 +21,9 @@ fun formatDuration(ms: Long): String {
     val totalSeconds = ms.coerceAtLeast(0L) / 1000
     return String.format(Locale.US, "%d:%02d", totalSeconds / 60, totalSeconds % 60)
 }
+
+/** 3_400 -> "00:03" (minutes:seconds, as on the timeline ruler) */
+fun formatClock(ms: Long): String {
+    val totalSeconds = ms.coerceAtLeast(0L) / 1000
+    return String.format(Locale.US, "%02d:%02d", totalSeconds / 60, totalSeconds % 60)
+}

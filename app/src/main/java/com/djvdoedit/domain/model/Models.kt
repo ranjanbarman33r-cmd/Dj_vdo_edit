@@ -24,6 +24,7 @@ data class Clip(
     val trimStartMs: Long = 0L,
     val trimEndMs: Long = sourceDurationMs,
     val speed: Float = 1f,
+    val muted: Boolean = false,
 ) {
     /** Duration on the timeline (after trimming and speed change). */
     val durationMs: Long get() = ((trimEndMs - trimStartMs) / speed).toLong()

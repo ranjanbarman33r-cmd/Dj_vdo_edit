@@ -102,6 +102,17 @@ class EditorViewModel(
         commit(EditOperations.setSpeed(tl, id, speed))
     }
 
+    fun toggleMuteSelected() {
+        val tl = timeline ?: return
+        val id = _state.value.selectedLayerId ?: return
+        commit(EditOperations.toggleMuted(tl, id))
+    }
+
+    fun toggleMuteAll() {
+        val tl = timeline ?: return
+        commit(EditOperations.toggleMuteAll(tl))
+    }
+
     fun toggleVisible(layerId: String) {
         val tl = timeline ?: return
         commit(EditOperations.toggleVisible(tl, layerId))

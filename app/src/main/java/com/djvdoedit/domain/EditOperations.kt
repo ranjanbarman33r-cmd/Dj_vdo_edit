@@ -64,6 +64,15 @@ object EditOperations {
     fun toggleVisible(timeline: Timeline, layerId: String): Timeline =
         update(timeline, layerId) { it.copy(visible = !it.visible) }
 
+    fun toggleMuted(timeline: Timeline, layerId: String): Timeline =
+        update(timeline, layerId) { it.copy(clip = it.clip.copy(muted = !it.clip.muted)) }
+
+    /** Mutes every layer, or un-mutes them all when they are already all muted. */
+    fun toggleMuteAll(timeline: Timeline): Timeline {
+        val mute = timeline.layers.any { !it.clip.muted }
+        return timeline.copy(layers = timeline.layers.map { it.copy(clip = it.clip.copy(muted = mute)) })
+    }
+
     fun setSpeed(timeline: Timeline, layerId: String, speed: Float): Timeline =
         update(timeline, layerId) { it.copy(clip = it.clip.copy(speed = speed.coerceIn(MIN_SPEED, MAX_SPEED))) }
 

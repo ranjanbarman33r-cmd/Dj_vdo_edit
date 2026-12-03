@@ -1,6 +1,7 @@
 package com.djvdoedit.ui.editor
 
 import android.view.TextureView
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -16,32 +17,42 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Flag
-import androidx.compose.material.icons.filled.Fullscreen
-import androidx.compose.material.icons.filled.FullscreenExit
-import androidx.compose.material.icons.filled.OpenInNew
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.FilterVintage
+import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.outlined.Fullscreen
+import androidx.compose.material.icons.outlined.FullscreenExit
+import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -58,14 +69,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -96,7 +107,7 @@ fun EditorScreen(
     val context = LocalContext.current
     val state by vm.state.collectAsStateWithLifecycle()
 
-    // The preview engine owns one player per active layer; it is created and released with this screen.
+    // The preview engine owns the players; the cache renders smooth preview chunks in the background.
     val scope = rememberCoroutineScope()
     val cache = remember { RenderCache(context.applicationContext, scope) }
     val engine = remember { LayerPreviewEngine(context, cache) }
@@ -109,6 +120,7 @@ fun EditorScreen(
     val prefs = remember { context.getSharedPreferences("editor_prefs", android.content.Context.MODE_PRIVATE) }
     var quality by remember { mutableStateOf(PreviewQuality.fromName(prefs.getString("preview_quality", null))) }
     var qualityOpen by remember { mutableStateOf(false) }
+
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { engine.pause() }
     val zoom = remember { TimelineZoom() }
 
@@ -116,7 +128,6 @@ fun EditorScreen(
     val layers = project?.timeline?.layers ?: emptyList()
     val selected = layers.firstOrNull { it.id == state.selectedLayerId }
 
-    // Every change to the layers (including each step of a drag) goes straight to the preview.
     // The cache must know the new layers before the engine looks for ready chunks.
     val canvas = project?.canvas
     LaunchedEffect(layers, canvas, quality) {
@@ -160,7 +171,11 @@ fun EditorScreen(
     var settingsOpen by remember { mutableStateOf(false) }
     LaunchedEffect(state.selectedLayerId) { speedOpen = false }
 
-    val timelineHeight = (LocalConfiguration.current.screenHeightDp * 0.34f).coerceIn(190f, 300f).dp
+    fun soon(feature: String) {
+        Toast.makeText(context, "$feature is coming soon", Toast.LENGTH_SHORT).show()
+    }
+
+    val timelineHeight = (LocalConfiguration.current.screenHeightDp * 0.30f).coerceIn(170f, 280f).dp
 
     Column(
         Modifier
@@ -179,12 +194,9 @@ fun EditorScreen(
             else -> {
                 if (!fullscreen) {
                     EditorTopBar(
-                        name = project.name,
-                        onRename = vm::rename,
                         qualityLabel = if (quality == PreviewQuality.AUTO) "Auto" else "${quality.shortSide}p",
                         onQuality = { qualityOpen = true },
-                        onExit = onBack,
-                        onSettings = { settingsOpen = true },
+                        onClose = onBack,
                         onExport = { vm.flushSave(onExport) },
                     )
                 }
@@ -195,14 +207,10 @@ fun EditorScreen(
                     canUndo = state.canUndo,
                     canRedo = state.canRedo,
                     isPlaying = engine.isPlaying,
-                    hasSelection = selected != null,
                     fullscreen = fullscreen,
                     onUndo = vm::undo,
                     onRedo = vm::redo,
-                    onToStart = { engine.seekTo(0L) },
                     onPlayPause = { if (engine.isPlaying) engine.pause() else engine.play() },
-                    onToEnd = { engine.seekTo(project.timeline.durationMs) },
-                    onDuplicate = vm::duplicateSelected,
                     onToggleFullscreen = { fullscreen = !fullscreen },
                 )
 
@@ -216,18 +224,44 @@ fun EditorScreen(
                         cache = cache,
                         thumbnails = thumbnails,
                         actions = actions,
+                        allMuted = layers.isNotEmpty() && layers.all { it.clip.muted },
+                        onToggleMuteAll = vm::toggleMuteAll,
+                        onSoon = ::soon,
                         onAdd = onAddClips,
                         modifier = Modifier.fillMaxWidth().height(timelineHeight),
                     )
-                    LayerToolbar(
-                        selected = selected,
-                        speedOpen = speedOpen,
-                        onToggleSpeed = { speedOpen = !speedOpen },
-                        onSpeed = vm::setSpeedSelected,
-                        onSplit = { vm.splitSelectedAt(engine.positionMs) },
-                        onDelete = vm::deleteSelected,
-                        onMarker = { vm.toggleMarker(engine.positionMs, (14_000f / zoom.dpPerSecond).toLong()) },
-                    )
+                    if (speedOpen && selected != null) {
+                        SpeedRow(selected.clip.speed, vm::setSpeedSelected)
+                    }
+                    if (selected == null) {
+                        RootToolbar(
+                            onEdit = {
+                                val target = layers.lastOrNull { it.isActiveAt(engine.positionMs) } ?: layers.lastOrNull()
+                                if (target != null) vm.select(target.id)
+                                else Toast.makeText(context, "Add a video first", Toast.LENGTH_SHORT).show()
+                            },
+                            onAudio = { soon("Audio") },
+                            onText = { soon("Text") },
+                            onEffects = { soon("Effects") },
+                            onOverlay = onAddClips,
+                            onCaptions = { soon("Captions") },
+                            onFilters = { soon("Filters") },
+                            onFormat = { settingsOpen = true },
+                            onMarker = { vm.toggleMarker(engine.positionMs, (14_000f / zoom.dpPerSecond).toLong()) },
+                        )
+                    } else {
+                        ClipToolbar(
+                            layer = selected,
+                            speedOpen = speedOpen,
+                            onBack = { vm.select(null) },
+                            onSplit = { vm.splitSelectedAt(engine.positionMs) },
+                            onSpeed = { speedOpen = !speedOpen },
+                            onMute = vm::toggleMuteSelected,
+                            onCopy = vm::duplicateSelected,
+                            onVisible = { vm.toggleVisible(selected.id) },
+                            onDelete = vm::deleteSelected,
+                        )
+                    }
                 }
 
                 if (qualityOpen) {
@@ -246,8 +280,10 @@ fun EditorScreen(
                 }
 
                 if (settingsOpen) {
-                    CanvasDialog(
+                    ProjectDialog(
+                        name = project.name,
                         current = project.canvas,
+                        onRename = vm::rename,
                         onPick = vm::setCanvas,
                         onDismiss = { settingsOpen = false },
                     )
@@ -260,53 +296,38 @@ fun EditorScreen(
 // ------------------------------------------------------------------------------------- top bar
 
 @Composable
-private fun EditorTopBar(
-    name: String,
-    onRename: (String) -> Unit,
-    qualityLabel: String,
-    onQuality: () -> Unit,
-    onExit: () -> Unit,
-    onSettings: () -> Unit,
-    onExport: () -> Unit,
-) {
-    var text by remember { mutableStateOf(name) }
+private fun EditorTopBar(qualityLabel: String, onQuality: () -> Unit, onClose: () -> Unit, onExport: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp),
+        Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onClick = onExit) {
-            Icon(
-                Icons.AutoMirrored.Filled.ExitToApp,
-                contentDescription = "Back to projects",
-                tint = EditorPalette.Icon,
-                modifier = Modifier.rotate(180f),
-            )
+        IconButton(onClick = onClose) {
+            Icon(Icons.Filled.Close, contentDescription = "Close", tint = Color.White)
         }
-        BasicTextField(
-            value = text,
-            onValueChange = {
-                text = it
-                onRename(it)
-            },
-            singleLine = true,
-            textStyle = TextStyle(color = Color.White, fontSize = 16.sp),
-            cursorBrush = SolidColor(EditorPalette.Accent),
-            modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
-            decorationBox = { inner ->
-                Column {
-                    Box(Modifier.padding(vertical = 7.dp)) { inner() }
-                    HorizontalDivider(color = EditorPalette.TickMinor)
-                }
-            },
-        )
-        TextButton(onClick = onQuality) {
-            Text(qualityLabel, color = EditorPalette.Accent, fontSize = 13.sp)
+        Box(Modifier.weight(1f))
+        Row(
+            Modifier
+                .height(34.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(EditorPalette.Pill)
+                .clickable(onClick = onQuality)
+                .padding(start = 14.dp, end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Preview $qualityLabel", color = Color.White, fontSize = 14.sp)
+            Icon(Icons.Filled.ArrowDropDown, contentDescription = null, tint = Color.White)
         }
-        IconButton(onClick = onSettings) {
-            Icon(Icons.Filled.Settings, contentDescription = "Project settings", tint = EditorPalette.Icon)
-        }
-        IconButton(onClick = onExport) {
-            Icon(Icons.Filled.OpenInNew, contentDescription = "Export", tint = EditorPalette.Icon)
+        Box(
+            Modifier
+                .padding(start = 10.dp, end = 8.dp)
+                .height(34.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Brush.horizontalGradient(listOf(Color(0xFFB9E3FF), Color(0xFFEFE6FF))))
+                .clickable(onClick = onExport)
+                .padding(horizontal = 18.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text("Export", color = Color(0xFF101014), fontSize = 14.sp)
         }
     }
 }
@@ -342,12 +363,12 @@ private fun PreviewArea(layers: List<Layer>, canvas: CanvasAspect, engine: Layer
             }
         }
         if (layers.isEmpty()) {
-            Text("Tap + to add a video layer", color = EditorPalette.TickMajor)
+            Text("Tap + to add a video", color = EditorPalette.TickMajor)
         }
         if (engine.waitingForRender) {
             Column(
                 Modifier
-                    .background(Color(0xB3000000), androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                    .background(Color(0xB3000000), RoundedCornerShape(12.dp))
                     .padding(horizontal = 20.dp, vertical = 14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -385,121 +406,186 @@ private fun LayerSurface(layer: Layer, engine: LayerPreviewEngine) {
 
 // ------------------------------------------------------------------------------------- controls
 
+/** Full-screen toggle on the left, big play button in the middle, undo / redo on the right. */
 @Composable
 private fun ControlsRow(
     canUndo: Boolean,
     canRedo: Boolean,
     isPlaying: Boolean,
-    hasSelection: Boolean,
     fullscreen: Boolean,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
-    onToStart: () -> Unit,
     onPlayPause: () -> Unit,
-    onToEnd: () -> Unit,
-    onDuplicate: () -> Unit,
     onToggleFullscreen: () -> Unit,
 ) {
-    Row(
-        Modifier.fillMaxWidth().height(56.dp).background(EditorPalette.Bar),
-        horizontalArrangement = Arrangement.SpaceEvenly,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        ControlIcon(Icons.AutoMirrored.Filled.Undo, "Undo", canUndo, onUndo)
-        ControlIcon(Icons.AutoMirrored.Filled.Redo, "Redo", canRedo, onRedo)
-        ControlIcon(Icons.Filled.SkipPrevious, "Go to start", true, onToStart)
-        ControlIcon(
-            if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-            if (isPlaying) "Pause" else "Play",
-            true,
-            onPlayPause,
-            size = 32.dp,
-        )
-        ControlIcon(Icons.Filled.SkipNext, "Go to end", true, onToEnd)
-        ControlIcon(Icons.Filled.ContentCopy, "Duplicate layer", hasSelection, onDuplicate)
-        ControlIcon(
-            if (fullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
-            "Toggle full preview",
-            true,
-            onToggleFullscreen,
-        )
-    }
-}
-
-@Composable
-private fun ControlIcon(
-    icon: ImageVector,
-    description: String,
-    enabled: Boolean,
-    onClick: () -> Unit,
-    size: androidx.compose.ui.unit.Dp = 26.dp,
-) {
-    IconButton(onClick = onClick, enabled = enabled) {
-        Icon(
-            icon,
-            contentDescription = description,
-            tint = if (enabled) EditorPalette.Icon else EditorPalette.IconDisabled,
-            modifier = Modifier.size(size),
-        )
-    }
-}
-
-// --------------------------------------------------------------------------------------- toolbar
-
-@Composable
-private fun LayerToolbar(
-    selected: Layer?,
-    speedOpen: Boolean,
-    onToggleSpeed: () -> Unit,
-    onSpeed: (Float) -> Unit,
-    onSplit: () -> Unit,
-    onDelete: () -> Unit,
-    onMarker: () -> Unit,
-) {
-    Column(Modifier.fillMaxWidth().background(EditorPalette.Bar)) {
-        if (speedOpen && selected != null) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("Speed", color = EditorPalette.Icon, fontSize = 12.sp)
-                SpeedOptions.forEach { option ->
-                    FilterChip(
-                        selected = selected.clip.speed == option,
-                        onClick = { onSpeed(option) },
-                        label = { Text(formatSpeed(option)) },
-                    )
-                }
+    Box(Modifier.fillMaxWidth().height(54.dp).background(EditorPalette.Bar)) {
+        IconButton(onClick = onToggleFullscreen, modifier = Modifier.align(Alignment.CenterStart).padding(start = 6.dp)) {
+            Icon(
+                if (fullscreen) Icons.Outlined.FullscreenExit else Icons.Outlined.Fullscreen,
+                contentDescription = "Full preview",
+                tint = EditorPalette.Icon,
+                modifier = Modifier.size(24.dp),
+            )
+        }
+        IconButton(onClick = onPlayPause, modifier = Modifier.align(Alignment.Center).size(54.dp)) {
+            Icon(
+                if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                contentDescription = if (isPlaying) "Pause" else "Play",
+                tint = Color.White,
+                modifier = Modifier.size(34.dp),
+            )
+        }
+        Row(Modifier.align(Alignment.CenterEnd).padding(end = 6.dp)) {
+            IconButton(onClick = onUndo, enabled = canUndo) {
+                Icon(
+                    Icons.AutoMirrored.Filled.Undo,
+                    contentDescription = "Undo",
+                    tint = if (canUndo) EditorPalette.Icon else EditorPalette.IconDisabled,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+            IconButton(onClick = onRedo, enabled = canRedo) {
+                Icon(
+                    Icons.AutoMirrored.Filled.Redo,
+                    contentDescription = "Redo",
+                    tint = if (canRedo) EditorPalette.Icon else EditorPalette.IconDisabled,
+                    modifier = Modifier.size(22.dp),
+                )
             }
         }
+    }
+}
+
+// --------------------------------------------------------------------------------------- toolbars
+
+private val ToolbarHeight = 62.dp
+
+@Composable
+private fun ToolbarFrame(content: @Composable () -> Unit) {
+    Column(Modifier.fillMaxWidth().background(EditorPalette.Bar)) {
+        Box(Modifier.fillMaxWidth().height(1.dp).background(EditorPalette.Divider))
+        content()
+    }
+}
+
+/** Bottom menu when nothing is selected. */
+@Composable
+private fun RootToolbar(
+    onEdit: () -> Unit,
+    onAudio: () -> Unit,
+    onText: () -> Unit,
+    onEffects: () -> Unit,
+    onOverlay: () -> Unit,
+    onCaptions: () -> Unit,
+    onFilters: () -> Unit,
+    onFormat: () -> Unit,
+    onMarker: () -> Unit,
+) {
+    ToolbarFrame {
         Row(
-            Modifier.fillMaxWidth().height(52.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
+            Modifier.fillMaxWidth().height(ToolbarHeight).horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            ToolButton(Icons.Filled.Flag, "Marker", true, onMarker)
-            ToolButton(Icons.Filled.ContentCut, "Split", selected != null, onSplit)
-            ToolButton(Icons.Filled.Speed, "Speed", selected != null, onToggleSpeed)
-            ToolButton(Icons.Filled.Delete, "Delete", selected != null, onDelete)
+            ToolItem(Icons.Filled.ContentCut, "Edit", true, onEdit)
+            ToolItem(Icons.Filled.MusicNote, "Audio", true, onAudio)
+            ToolItem(Icons.Filled.TextFields, "Text", true, onText)
+            ToolItem(Icons.Filled.AutoAwesome, "Effects", true, onEffects)
+            ToolItem(Icons.Filled.Layers, "Overlay", true, onOverlay)
+            ToolItem(Icons.Filled.ClosedCaption, "Captions", true, onCaptions)
+            ToolItem(Icons.Filled.FilterVintage, "Filters", true, onFilters)
+            ToolItem(Icons.Filled.AspectRatio, "Format", true, onFormat)
+            ToolItem(Icons.Filled.Flag, "Marker", true, onMarker)
+        }
+    }
+}
+
+/** Bottom menu when a clip is selected. */
+@Composable
+private fun ClipToolbar(
+    layer: Layer,
+    speedOpen: Boolean,
+    onBack: () -> Unit,
+    onSplit: () -> Unit,
+    onSpeed: () -> Unit,
+    onMute: () -> Unit,
+    onCopy: () -> Unit,
+    onVisible: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    ToolbarFrame {
+        Row(Modifier.fillMaxWidth().height(ToolbarHeight), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack, modifier = Modifier.width(52.dp)) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = EditorPalette.Icon)
+            }
+            Box(Modifier.width(1.dp).height(30.dp).background(EditorPalette.Divider))
+            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp)) {
+                ToolItem(Icons.Filled.ContentCut, "Split", true, onSplit)
+                ToolItem(Icons.Filled.Speed, "Speed", true, onSpeed, highlighted = speedOpen)
+                ToolItem(
+                    if (layer.clip.muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                    if (layer.clip.muted) "Unmute" else "Volume",
+                    true,
+                    onMute,
+                )
+                ToolItem(Icons.Filled.ContentCopy, "Copy", true, onCopy)
+                ToolItem(
+                    if (layer.visible) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
+                    if (layer.visible) "Hide" else "Show",
+                    true,
+                    onVisible,
+                )
+                ToolItem(Icons.Filled.Delete, "Delete", true, onDelete)
+            }
         }
     }
 }
 
 @Composable
-private fun ToolButton(icon: ImageVector, label: String, enabled: Boolean, onClick: () -> Unit) {
-    val tint = if (enabled) EditorPalette.Icon else EditorPalette.IconDisabled
+private fun SpeedRow(current: Float, onSpeed: (Float) -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(EditorPalette.Bar)
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("Speed", color = EditorPalette.TickMajor, fontSize = 12.sp)
+        SpeedOptions.forEach { option ->
+            FilterChip(
+                selected = current == option,
+                onClick = { onSpeed(option) },
+                label = { Text(formatSpeed(option)) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ToolItem(
+    icon: ImageVector,
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    highlighted: Boolean = false,
+    width: Dp = 66.dp,
+) {
+    val tint = when {
+        !enabled -> EditorPalette.IconDisabled
+        highlighted -> Color(0xFF7FD6FF)
+        else -> EditorPalette.Icon
+    }
     Column(
         Modifier
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 4.dp),
+            .width(width)
+            .height(ToolbarHeight)
+            .clickable(enabled = enabled, onClick = onClick),
         horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
     ) {
-        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(22.dp))
-        Text(label, color = tint, fontSize = 10.sp)
+        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(24.dp))
+        Text(label, color = tint, fontSize = 10.sp, maxLines = 1, modifier = Modifier.padding(top = 4.dp))
     }
 }
 
@@ -554,13 +640,36 @@ private fun QualityDialog(
     )
 }
 
+/** Project name + canvas shape (the "Format" tool). */
 @Composable
-private fun CanvasDialog(current: CanvasAspect, onPick: (CanvasAspect) -> Unit, onDismiss: () -> Unit) {
+private fun ProjectDialog(
+    name: String,
+    current: CanvasAspect,
+    onRename: (String) -> Unit,
+    onPick: (CanvasAspect) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var text by remember { mutableStateOf(name) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Canvas shape") },
+        title = { Text("Format") },
         text = {
             Column {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = {
+                        text = it
+                        onRename(it)
+                    },
+                    singleLine = true,
+                    label = { Text("Project name") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    "Canvas",
+                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.padding(top = 14.dp, bottom = 4.dp),
+                )
                 CanvasAspect.entries.forEach { option ->
                     Row(
                         Modifier.fillMaxWidth().clickable { onPick(option) }.padding(vertical = 4.dp),

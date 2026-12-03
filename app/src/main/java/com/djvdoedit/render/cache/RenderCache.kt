@@ -222,7 +222,7 @@ class RenderCache(private val context: Context, private val scope: CoroutineScop
             // doesn't invalidate chunks it no longer touches.
             val a = maxOf(layer.startMs, w0)
             val b = minOf(layer.endMs, w1)
-            sb.append('#').append(c.uri).append(',').append(c.speed)
+            sb.append('#').append(c.uri).append(',').append(c.speed).append(',').append(c.muted)
                 .append(',').append(layer.sourcePositionAt(a))
                 .append(',').append(layer.sourcePositionAt(b))
                 .append(',').append(a - w0).append(',').append(b - w0)

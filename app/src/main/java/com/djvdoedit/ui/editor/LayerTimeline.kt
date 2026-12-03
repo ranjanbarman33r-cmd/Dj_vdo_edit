@@ -17,7 +17,11 @@ import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -32,7 +36,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -85,7 +92,7 @@ import com.djvdoedit.render.cache.ChunkState
 import com.djvdoedit.render.cache.RenderCache
 import com.djvdoedit.render.preview.LayerPreviewEngine
 import com.djvdoedit.render.thumbnail.ThumbnailLoader
-import com.djvdoedit.ui.common.formatTimecode
+import com.djvdoedit.ui.common.formatClock
 import com.djvdoedit.ui.theme.EditorPalette
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -118,13 +125,13 @@ class TimelineActions(
     val onEndGesture: () -> Unit,
 )
 
-private val RowHeight = 28.dp
+private val RowHeight = 44.dp
 private val RowGap = 4.dp
 private val RowsTopPadding = 2.dp
-private val RulerHeight = 38.dp
+private val RulerHeight = 30.dp
 private val PillWidth = 54.dp
 private val HandleWidth = 36.dp
-private val TileWidth = 40.dp
+private val TileWidth = 44.dp
 private val EdgeGrab = 24.dp
 private const val MIN_DP_PER_SECOND = 12f
 private const val MAX_DP_PER_SECOND = 400f
@@ -132,14 +139,14 @@ private const val THUMB_QUANT_MS = 250L
 private val RulerStepsMs = longArrayOf(100, 200, 500, 1_000, 2_000, 5_000, 10_000, 30_000, 60_000, 300_000)
 
 /**
- * Layer timeline in the style of a mobile motion editor: one row per video layer (top row = top layer),
- * a fixed playhead in the middle and the content scrolling beneath it.
+ * Layer timeline in the style of a short-video editor: the bottom layer is the main track, layers
+ * stacked above it are overlays, with "Add audio" / "Add text" tracks underneath. A fixed white playhead
+ * sits in the middle and the content scrolls beneath it.
  *
  * - drag on empty space / ruler: scrub (with fling); two fingers: zoom
  * - tap a strip: select; long-press + drag a strip: move it in time (snaps to playhead and other layers)
- * - selected strip: drag its left/right handles to trim
- * - drag the ≡ handle at the right: change the layer's stacking order
- * - eye pill: show / hide the layer
+ * - selected strip: drag its white end handles to trim
+ * - selected strip with several layers: drag the ≡ handle at the right to change the stacking order
  *
  * Every drag pushes its change to [actions] immediately so the preview updates in real time.
  */
@@ -153,6 +160,9 @@ fun LayerTimeline(
     cache: RenderCache?,
     thumbnails: ThumbnailLoader,
     actions: TimelineActions,
+    allMuted: Boolean,
+    onToggleMuteAll: () -> Unit,
+    onSoon: (String) -> Unit,
     onAdd: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -163,6 +173,7 @@ fun LayerTimeline(
     val totalMs = layers.maxOfOrNull { it.endMs } ?: 0L
     val totalState = rememberUpdatedState(totalMs)
     val layersState = rememberUpdatedState(layers)
+    val selectedState = rememberUpdatedState(selectedId)
     var flingJob by remember { mutableStateOf<Job?>(null) }
 
     val dragState = rememberDraggableState { dx ->
@@ -216,8 +227,9 @@ fun LayerTimeline(
                     .weight(1f)
                     .fillMaxWidth()
                     .pointerInput(Unit) { detectTapGestures { actions.onSelect(null) } }
-                    // Layer re-ordering: a touch that starts on a ≡ handle is claimed here (before the rows see it)
-                    // and tracked in container coordinates, which don't move when rows swap places.
+                    // Layer re-ordering: a touch that starts on the selected layer's ≡ handle is claimed here
+                    // (before the rows see it) and tracked in container coordinates, which don't move when
+                    // rows swap places.
                     .pointerInput(Unit) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -226,6 +238,8 @@ fun LayerTimeline(
                             fun slotAt(y: Float) = floor((y + rowScroll.value - topPadPx) / pitchPx).toInt()
                             val startSlot = slotAt(down.position.y)
                             if (startSlot !in list.indices) return@awaitEachGesture
+                            // Only the selected layer shows a handle, so only it can be dragged from there.
+                            if (list[list.lastIndex - startSlot].id != selectedState.value) return@awaitEachGesture
 
                             down.consume()
                             var index = list.lastIndex - startSlot
@@ -250,8 +264,11 @@ fun LayerTimeline(
                     Modifier
                         .fillMaxSize()
                         .verticalScroll(rowScroll)
-                        .padding(top = RowsTopPadding, bottom = 84.dp),
+                        .padding(top = RowsTopPadding, bottom = 16.dp),
                 ) {
+                    val mainExtras: @Composable BoxScope.() -> Unit = {
+                        MainTrackExtras(centerPx, pxPerMs, engine, totalMs, allMuted, onToggleMuteAll, onSoon, onAdd)
+                    }
                     // Top layer first, so the visual stack matches the real stacking order.
                     for (index in layers.indices.reversed()) {
                         val layer = layers[index]
@@ -266,96 +283,204 @@ fun LayerTimeline(
                                 cache = cache,
                                 thumbnails = thumbnails,
                                 actions = actions,
+                                extras = if (index == 0) mainExtras else null,
                             )
                         }
                     }
+                    if (layers.isEmpty()) {
+                        Box(Modifier.fillMaxWidth().height(RowHeight + RowGap)) { mainExtras() }
+                    }
+                    TrackPlaceholderRow("♪", "Add audio", centerPx, pxPerMs, engine, totalMs) { onSoon("Audio") }
+                    TrackPlaceholderRow("T", "Add text", centerPx, pxPerMs, engine, totalMs) { onSoon("Text") }
                 }
             }
         }
 
-        // Fixed playhead + time pill.
+        // Fixed white playhead.
         Box(
             Modifier
                 .align(Alignment.TopCenter)
+                .padding(top = RulerHeight - 4.dp)
                 .width(2.dp)
                 .fillMaxHeight()
-                .background(EditorPalette.Accent),
+                .background(Color.White),
         )
-        TimePill(engine, Modifier.align(Alignment.TopCenter).padding(top = 16.dp))
-
-        // Add-video button.
-        Box(
-            Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 14.dp, bottom = 14.dp)
-                .size(56.dp)
-                .clip(CircleShape)
-                .background(Color(0xFF10201C))
-                .border(2.dp, EditorPalette.Accent, CircleShape)
-                .clickable(onClick = onAdd),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                Icons.Filled.Add,
-                contentDescription = "Add video layer",
-                tint = EditorPalette.Accent,
-                modifier = Modifier.size(30.dp),
-            )
-        }
+        TimeReadout(engine, totalMs, Modifier.align(Alignment.TopStart).height(RulerHeight).padding(start = 12.dp))
     }
 }
 
 // ---------------------------------------------------------------------------------------- ruler
 
+private val RulerLabelStepsMs = longArrayOf(1_000, 2_000, 5_000, 10_000, 30_000, 60_000, 120_000, 300_000, 600_000)
+
+/** "00:00 • 00:01 • 00:02 •" style ruler; the left part is kept free for the time readout. */
 @Composable
 private fun Ruler(engine: LayerPreviewEngine, markers: List<Long>, pxPerMs: Float, modifier: Modifier) {
+    val measurer = rememberTextMeasurer()
+    val style = remember { TextStyle(color = EditorPalette.TickMajor, fontSize = 10.sp) }
     Canvas(modifier) {
         val pos = engine.positionMs.toFloat()
         val center = size.width / 2f
+        val minX = 104.dp.toPx()
         val fromMs = pos - center / pxPerMs
         val toMs = pos + center / pxPerMs
-        val minGapPx = 7.dp.toPx()
-        val step = RulerStepsMs.firstOrNull { it * pxPerMs >= minGapPx } ?: RulerStepsMs.last()
+        val step = RulerLabelStepsMs.firstOrNull { it * pxPerMs >= 54.dp.toPx() } ?: RulerLabelStepsMs.last()
 
-        var i = ceil(max(fromMs, 0f) / step).toLong()
-        while (true) {
-            val t = i * step
-            if (t > toMs) break
-            val x = center + (t - pos) * pxPerMs
-            val major = i % 5L == 0L
-            drawLine(
-                color = if (major) EditorPalette.TickMajor else EditorPalette.TickMinor,
-                start = Offset(x, 0f),
-                end = Offset(x, (if (major) 11.dp else 6.dp).toPx()),
-                strokeWidth = 1.dp.toPx(),
-            )
-            i++
-        }
-        for (m in markers) {
-            val x = center + (m - pos) * pxPerMs
-            if (x < -4f || x > size.width + 4f) continue
-            drawLine(EditorPalette.Marker, Offset(x, 0f), Offset(x, size.height), strokeWidth = 2.dp.toPx())
+        clipRect(minX, 0f, size.width, size.height) {
+            var i = ceil(max(fromMs - step, 0f) / step).toLong()
+            while (true) {
+                val t = i * step
+                if (t > toMs + step) break
+                val x = center + (t - pos) * pxPerMs
+                val label = measurer.measure(formatClock(t), style)
+                drawText(label, topLeft = Offset(x - label.size.width / 2f, (size.height - label.size.height) / 2f))
+                drawCircle(
+                    EditorPalette.TickMinor,
+                    radius = 1.6.dp.toPx(),
+                    center = Offset(x + step * pxPerMs / 2f, size.height / 2f),
+                )
+                i++
+            }
+            for (m in markers) {
+                val x = center + (m - pos) * pxPerMs
+                if (x < -4f || x > size.width + 4f) continue
+                drawLine(EditorPalette.Marker, Offset(x, size.height * 0.55f), Offset(x, size.height), strokeWidth = 2.dp.toPx())
+            }
         }
     }
 }
 
+/** "00:01 / 00:03": only this tiny composable recomposes while playing. */
 @Composable
-private fun TimePill(engine: LayerPreviewEngine, modifier: Modifier) {
-    Text(
-        text = formatTimecode(engine.positionMs),
-        color = EditorPalette.Icon,
-        fontSize = 12.sp,
-        modifier = modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(EditorPalette.Pill)
-            .padding(horizontal = 9.dp, vertical = 4.dp),
-    )
+private fun TimeReadout(engine: LayerPreviewEngine, totalMs: Long, modifier: Modifier) {
+    Box(modifier, contentAlignment = Alignment.CenterStart) {
+        Row {
+            Text(formatClock(engine.positionMs), color = Color.White, fontSize = 12.sp)
+            Text(" / ${formatClock(totalMs)}", color = EditorPalette.TickMajor, fontSize = 12.sp)
+        }
+    }
 }
 
 private val CacheGreen = Color(0xFF39D353)
 private val CacheYellow = Color(0xFFFFC107)
 private val CacheGrey = Color(0xFF8A8D96)
 private val CacheRed = Color(0xFFB04A4A)
+
+// ------------------------------------------------------------------------------- main track extras
+
+private val MuteWidth = 58.dp
+private val CoverWidth = 46.dp
+private val PlaceholderHeight = 36.dp
+
+/** Left of 0: "Mute clip" and "Cover"; right of the last clip: the "+" add button. Both scroll with the timeline. */
+@Composable
+private fun BoxScope.MainTrackExtras(
+    centerPx: Float,
+    pxPerMs: Float,
+    engine: LayerPreviewEngine,
+    totalMs: Long,
+    allMuted: Boolean,
+    onToggleMuteAll: () -> Unit,
+    onSoon: (String) -> Unit,
+    onAdd: () -> Unit,
+) {
+    val density = LocalDensity.current
+    val gapPx = with(density) { 8.dp.toPx() }
+    val leftWidthPx = with(density) { (MuteWidth + 6.dp + CoverWidth).toPx() }
+    Row(
+        Modifier
+            .align(Alignment.CenterStart)
+            .width(MuteWidth + 6.dp + CoverWidth)
+            .height(RowHeight)
+            .offset { IntOffset((centerPx - engine.positionMs * pxPerMs - gapPx - leftWidthPx).roundToInt(), 0) },
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        SideChip(
+            width = MuteWidth,
+            icon = if (allMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+            label = if (allMuted) "Unmute" else "Mute clip",
+            onClick = onToggleMuteAll,
+        )
+        SideChip(width = CoverWidth, icon = Icons.Filled.Edit, label = "Cover", onClick = { onSoon("Cover") })
+    }
+    Box(
+        Modifier
+            .align(Alignment.CenterStart)
+            .width(56.dp)
+            .height(RowHeight)
+            .offset { IntOffset((centerPx + (totalMs - engine.positionMs) * pxPerMs + gapPx).roundToInt(), 0) }
+            .clip(RoundedCornerShape(6.dp))
+            .background(EditorPalette.Pill)
+            .clickable(onClick = onAdd),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier.size(28.dp).clip(RoundedCornerShape(6.dp)).background(Color.White),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Filled.Add, contentDescription = "Add video", tint = Color.Black, modifier = Modifier.size(20.dp))
+        }
+    }
+}
+
+@Composable
+private fun SideChip(width: androidx.compose.ui.unit.Dp, icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
+    Column(
+        Modifier
+            .width(width)
+            .fillMaxHeight()
+            .clip(RoundedCornerShape(6.dp))
+            .background(EditorPalette.Pill)
+            .clickable(onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(icon, contentDescription = label, tint = EditorPalette.Icon, modifier = Modifier.size(17.dp))
+        Text(label, color = EditorPalette.Icon, fontSize = 9.sp, maxLines = 1)
+    }
+}
+
+/** "♪ Add audio" / "T Add text" rows; they only announce that the feature is coming. */
+@Composable
+private fun TrackPlaceholderRow(
+    glyph: String,
+    label: String,
+    centerPx: Float,
+    pxPerMs: Float,
+    engine: LayerPreviewEngine,
+    totalMs: Long,
+    onClick: () -> Unit,
+) {
+    val measurer = rememberTextMeasurer()
+    val style = remember { TextStyle(color = EditorPalette.TickMajor, fontSize = 12.sp) }
+    Canvas(
+        Modifier
+            .fillMaxWidth()
+            .height(PlaceholderHeight + RowGap)
+            .pointerInput(centerPx, pxPerMs, totalMs) {
+                detectTapGestures { tap ->
+                    val x0 = centerPx - engine.positionMs * pxPerMs
+                    val barW = max(totalMs * pxPerMs, 130.dp.toPx())
+                    if (tap.x in (x0 - 52.dp.toPx())..(x0 + barW)) onClick()
+                }
+            },
+    ) {
+        val x0 = centerPx - engine.positionMs * pxPerMs
+        val h = PlaceholderHeight.toPx()
+        val corner = CornerRadius(6.dp.toPx())
+        val barW = max(totalMs * pxPerMs, 130.dp.toPx())
+        drawRoundRect(EditorPalette.Pill, Offset(x0, 0f), Size(barW, h), corner)
+        val text = measurer.measure("+  $label", style)
+        val tx = max(x0, 0f) + 12.dp.toPx()
+        if (tx + text.size.width < x0 + barW) drawText(text, topLeft = Offset(tx, (h - text.size.height) / 2f))
+
+        val box = PlaceholderHeight.toPx()
+        val bx = x0 - 8.dp.toPx() - box
+        drawRoundRect(EditorPalette.Pill, Offset(bx, 0f), Size(box, h), corner)
+        val g = measurer.measure(glyph, TextStyle(color = EditorPalette.TickMajor, fontSize = 16.sp))
+        drawText(g, topLeft = Offset(bx + (box - g.size.width) / 2f, (h - g.size.height) / 2f))
+    }
+}
 
 // ------------------------------------------------------------------------------------ layer row
 
@@ -370,6 +495,7 @@ private fun LayerRow(
     cache: RenderCache?,
     thumbnails: ThumbnailLoader,
     actions: TimelineActions,
+    extras: (@Composable BoxScope.() -> Unit)?,
 ) {
     Box(
         Modifier
@@ -379,40 +505,25 @@ private fun LayerRow(
     ) {
         ClipStrip(layer, allLayers, selected, centerPx, pxPerMs, engine, cache, thumbnails, actions, Modifier.fillMaxSize())
 
-        // Eye pill, flush with the left edge.
-        Box(
-            Modifier
-                .align(Alignment.CenterStart)
-                .width(PillWidth)
-                .fillMaxHeight()
-                .clip(RoundedCornerShape(topEnd = 14.dp, bottomEnd = 14.dp))
-                .background(EditorPalette.Pill)
-                .clickable { actions.onToggleVisible(layer.id) },
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                if (layer.visible) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
-                contentDescription = if (layer.visible) "Hide layer" else "Show layer",
-                tint = if (layer.visible) EditorPalette.Icon else EditorPalette.IconDisabled,
-                modifier = Modifier.size(17.dp),
-            )
+        // ≡ handle on the right, only on the selected layer (drag handled by the container, see LayerTimeline).
+        if (selected && allLayers.size > 1) {
+            Box(
+                Modifier
+                    .align(Alignment.CenterEnd)
+                    .width(HandleWidth)
+                    .fillMaxHeight()
+                    .background(EditorPalette.Bar.copy(alpha = 0.75f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Filled.Menu,
+                    contentDescription = "Drag to reorder",
+                    tint = EditorPalette.Icon,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
         }
-
-        // ≡ handle on the right (drag handled by the container, see LayerTimeline).
-        Box(
-            Modifier
-                .align(Alignment.CenterEnd)
-                .width(HandleWidth)
-                .fillMaxHeight(),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                Icons.Filled.Menu,
-                contentDescription = "Drag to reorder",
-                tint = EditorPalette.Handle,
-                modifier = Modifier.size(16.dp),
-            )
-        }
+        extras?.invoke(this)
     }
 }
 
@@ -509,27 +620,12 @@ private fun ClipStrip(
             }
         }
 
-        // Layer name.
-        val textLeft = max(left, PillWidth.toPx()) + 6.dp.toPx()
-        val maxTextWidth = (min(right, size.width - HandleWidth.toPx()) - textLeft - 4.dp.toPx()).toInt()
-        if (maxTextWidth > 36.dp.toPx()) {
-            val label = textMeasurer.measure(
-                text = layer.clip.name,
-                style = nameStyle,
-                overflow = TextOverflow.Ellipsis,
-                softWrap = false,
-                maxLines = 1,
-                constraints = Constraints(maxWidth = maxTextWidth),
-            )
-            drawText(label, topLeft = Offset(textLeft, (h - label.size.height) / 2f))
-        }
-
         if (!layer.visible) {
             drawRoundRect(EditorPalette.Bar.copy(alpha = 0.62f), Offset(left, 0f), Size(width, h), corner)
         }
 
         drawRoundRect(
-            color = if (selected) EditorPalette.Accent else Color(0x66000000),
+            color = if (selected) Color.White else Color(0x66000000),
             topLeft = Offset(left, 0f),
             size = Size(width, h),
             cornerRadius = corner,
@@ -560,9 +656,12 @@ private fun ClipStrip(
         }
 
         if (selected) {
-            val handleW = 7.dp.toPx()
-            drawRoundRect(EditorPalette.Accent, Offset(left, 0f), Size(handleW, h), corner)
-            drawRoundRect(EditorPalette.Accent, Offset(right - handleW, 0f), Size(handleW, h), corner)
+            val handleW = 12.dp.toPx()
+            val grip = Color(0xFF333336)
+            drawRoundRect(Color.White, Offset(left, 0f), Size(handleW, h), corner)
+            drawRoundRect(Color.White, Offset(right - handleW, 0f), Size(handleW, h), corner)
+            drawLine(grip, Offset(left + handleW / 2f, h * 0.3f), Offset(left + handleW / 2f, h * 0.7f), strokeWidth = 2.dp.toPx())
+            drawLine(grip, Offset(right - handleW / 2f, h * 0.3f), Offset(right - handleW / 2f, h * 0.7f), strokeWidth = 2.dp.toPx())
         }
     }
 }

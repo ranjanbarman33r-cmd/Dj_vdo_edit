@@ -20,17 +20,19 @@ private val EditorColors = darkColorScheme(
 
 /** Colours of the editor chrome, sampled from the reference design. */
 object EditorPalette {
-    val Bar = Color(0xFF1C1C1E)
-    val PreviewBg = Color(0xFF25272B)
-    val Pill = Color(0xFF2B2C31)
-    val Handle = Color(0xFF5E616A)
-    val Accent = Color(0xFF2EE6A8)
+    // Dark, near-black editor surface with white accents (short-video-editor look).
+    val Bar = Color(0xFF111113)
+    val PreviewBg = Color(0xFF111113)
+    val Pill = Color(0xFF2A2A2E)
+    val Handle = Color(0xFF6A6A70)
+    val Accent = Color(0xFFFFFFFF)
     val Marker = Color(0xFFD9456F)
-    val TickMajor = Color(0xFF8A8D95)
-    val TickMinor = Color(0xFF4A4C52)
-    val BarBase = Color(0xFF3A3D45)
-    val Icon = Color(0xFFD8D9DD)
-    val IconDisabled = Color(0xFF5A5C62)
+    val TickMajor = Color(0xFF8E8E93)
+    val TickMinor = Color(0xFF48484C)
+    val BarBase = Color(0xFF2A2A2E)
+    val Icon = Color(0xFFEDEDED)
+    val IconDisabled = Color(0xFF55555A)
+    val Divider = Color(0xFF222226)
 }
 
 /** A video editor reads best on a dark canvas, so the app is dark regardless of the system setting. */

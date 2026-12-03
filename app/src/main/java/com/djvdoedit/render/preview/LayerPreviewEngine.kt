@@ -431,6 +431,8 @@ class LayerPreviewEngine(private val context: Context, private val cache: Render
             player.prepare()
             slot.needsSeek = true
         }
+        val volume = if (layer.clip.muted) 0f else 1f
+        if (player.volume != volume) player.volume = volume
         val speed = layer.clip.speed
         if (player.playbackParameters.speed != speed) player.setPlaybackSpeed(speed)
 
