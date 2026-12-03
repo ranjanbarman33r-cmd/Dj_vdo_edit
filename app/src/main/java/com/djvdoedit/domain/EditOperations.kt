@@ -1,5 +1,6 @@
 package com.djvdoedit.domain
 
+import com.djvdoedit.domain.model.AudioClip
 import com.djvdoedit.domain.model.Clip
 import com.djvdoedit.domain.model.Layer
 import com.djvdoedit.domain.model.Timeline
@@ -45,7 +46,7 @@ object EditOperations {
         val list = timeline.layers.toMutableList()
         list[index] = left
         list.add(index + 1, right)
-        return SplitResult(Timeline(list), right.id)
+        return SplitResult(timeline.copy(layers = list), right.id)
     }
 
     /** Copy goes directly above the original, at the same time position. */
@@ -55,7 +56,7 @@ object EditOperations {
         val copy = timeline.layers[index].copy(id = UUID.randomUUID().toString())
         val list = timeline.layers.toMutableList()
         list.add(index + 1, copy)
-        return SplitResult(Timeline(list), copy.id)
+        return SplitResult(timeline.copy(layers = list), copy.id)
     }
 
     fun delete(timeline: Timeline, layerId: String): Timeline =
@@ -63,6 +64,57 @@ object EditOperations {
 
     fun toggleVisible(timeline: Timeline, layerId: String): Timeline =
         update(timeline, layerId) { it.copy(visible = !it.visible) }
+
+    // ------------------------------------------------------------------------------ background audio
+
+    fun addAudio(timeline: Timeline, clip: AudioClip): Timeline = timeline.copy(audio = timeline.audio + clip)
+
+    fun deleteAudio(timeline: Timeline, id: String): Timeline =
+        timeline.copy(audio = timeline.audio.filterNot { it.id == id })
+
+    private fun updateAudio(timeline: Timeline, id: String, change: (AudioClip) -> AudioClip): Timeline =
+        timeline.copy(audio = timeline.audio.map { if (it.id == id) change(it) else it })
+
+    fun moveAudioTo(timeline: Timeline, id: String, startMs: Long): Timeline =
+        updateAudio(timeline, id) { it.copy(startMs = startMs.coerceAtLeast(0L)) }
+
+    fun trimAudioStartTo(timeline: Timeline, id: String, edgeMs: Long): Timeline =
+        updateAudio(timeline, id) { a ->
+            val latest = a.endMs - MIN_CLIP_MS
+            val earliest = maxOf(0L, a.startMs - a.trimStartMs)
+            val edge = edgeMs.coerceIn(minOf(earliest, latest), maxOf(earliest, latest))
+            a.copy(startMs = edge, trimStartMs = a.trimStartMs + (edge - a.startMs)).withClampedFades()
+        }
+
+    fun trimAudioEndTo(timeline: Timeline, id: String, edgeMs: Long): Timeline =
+        updateAudio(timeline, id) { a ->
+            val earliest = a.startMs + MIN_CLIP_MS
+            val latest = a.startMs + (a.sourceDurationMs - a.trimStartMs)
+            val edge = edgeMs.coerceIn(minOf(earliest, latest), maxOf(earliest, latest))
+            a.copy(trimEndMs = a.trimStartMs + (edge - a.startMs)).withClampedFades()
+        }
+
+    /** Cuts an audio clip at [atMs]; returns the new timeline and the id of the right half. */
+    fun splitAudio(timeline: Timeline, id: String, atMs: Long): Pair<Timeline, String>? {
+        val index = timeline.audio.indexOfFirst { it.id == id }
+        if (index < 0) return null
+        val a = timeline.audio[index]
+        val offset = atMs - a.startMs
+        if (offset < MIN_CLIP_MS || a.durationMs - offset < MIN_CLIP_MS) return null
+        val cut = a.trimStartMs + offset
+        val left = a.copy(trimEndMs = cut, fadeOutMs = 0L).withClampedFades()
+        val right = a.copy(id = UUID.randomUUID().toString(), startMs = atMs, trimStartMs = cut, fadeInMs = 0L).withClampedFades()
+        val list = timeline.audio.toMutableList()
+        list[index] = left
+        list.add(index + 1, right)
+        return timeline.copy(audio = list) to right.id
+    }
+
+    fun setAudioVolume(timeline: Timeline, id: String, volume: Float): Timeline =
+        updateAudio(timeline, id) { it.copy(volume = volume.coerceIn(0f, 1f)) }
+
+    fun setAudioFades(timeline: Timeline, id: String, fadeInMs: Long, fadeOutMs: Long): Timeline =
+        updateAudio(timeline, id) { it.copy(fadeInMs = fadeInMs, fadeOutMs = fadeOutMs).withClampedFades() }
 
     fun toggleMuted(timeline: Timeline, layerId: String): Timeline =
         update(timeline, layerId) { it.copy(clip = it.clip.copy(muted = !it.clip.muted)) }

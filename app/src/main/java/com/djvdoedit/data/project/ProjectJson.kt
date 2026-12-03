@@ -1,6 +1,7 @@
 package com.djvdoedit.data.project
 
 import com.djvdoedit.domain.EditOperations
+import com.djvdoedit.domain.model.AudioClip
 import com.djvdoedit.domain.model.CanvasAspect
 import com.djvdoedit.domain.model.Clip
 import com.djvdoedit.domain.model.Layer
@@ -61,6 +62,22 @@ object ProjectJson {
         }
         val markers = JSONArray()
         p.markers.forEach { markers.put(it) }
+        val audio = JSONArray()
+        p.timeline.audio.forEach { a ->
+            audio.put(
+                JSONObject()
+                    .put("id", a.id)
+                    .put("uri", a.uri)
+                    .put("name", a.name)
+                    .put("sourceDurationMs", a.sourceDurationMs)
+                    .put("startMs", a.startMs)
+                    .put("trimStartMs", a.trimStartMs)
+                    .put("trimEndMs", a.trimEndMs)
+                    .put("volume", a.volume.toDouble())
+                    .put("fadeInMs", a.fadeInMs)
+                    .put("fadeOutMs", a.fadeOutMs),
+            )
+        }
         return JSONObject()
             .put("version", VERSION)
             .put("id", p.id)
@@ -70,6 +87,7 @@ object ProjectJson {
             .put("canvas", p.canvas.name)
             .put("markers", markers)
             .put("layers", layers)
+            .put("audio", audio)
             .toString()
     }
 
@@ -94,6 +112,23 @@ object ProjectJson {
             val clips = List(clipArr.length()) { clipFromJson(clipArr.getJSONObject(it)) }
             EditOperations.addClips(Timeline(), clips, 0L)
         }
+        val audioArr = o.optJSONArray("audio")
+        val audio = if (audioArr == null) emptyList() else List(audioArr.length()) { i ->
+            val a = audioArr.getJSONObject(i)
+            val source = a.getLong("sourceDurationMs")
+            AudioClip(
+                id = a.getString("id"),
+                uri = a.getString("uri"),
+                name = a.optString("name", "audio"),
+                sourceDurationMs = source,
+                startMs = a.optLong("startMs", 0L),
+                trimStartMs = a.optLong("trimStartMs", 0L),
+                trimEndMs = a.optLong("trimEndMs", source),
+                volume = a.optDouble("volume", 1.0).toFloat(),
+                fadeInMs = a.optLong("fadeInMs", 0L),
+                fadeOutMs = a.optLong("fadeOutMs", 0L),
+            )
+        }
         val markerArr = o.optJSONArray("markers")
         val markers = if (markerArr == null) emptyList() else List(markerArr.length()) { markerArr.getLong(it) }
         val canvas = runCatching { CanvasAspect.valueOf(o.optString("canvas")) }
@@ -105,7 +140,7 @@ object ProjectJson {
             updatedAt = o.optLong("updatedAt"),
             canvas = canvas,
             markers = markers,
-            timeline = timeline,
+            timeline = timeline.copy(audio = audio),
         )
     }
 }

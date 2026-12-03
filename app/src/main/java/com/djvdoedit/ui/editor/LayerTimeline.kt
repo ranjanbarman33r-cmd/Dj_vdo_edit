@@ -87,6 +87,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.djvdoedit.domain.model.AudioClip
 import com.djvdoedit.domain.model.Layer
 import com.djvdoedit.render.cache.ChunkState
 import com.djvdoedit.render.cache.RenderCache
@@ -123,6 +124,10 @@ class TimelineActions(
     val onTrimEnd: (layerId: String, edgeMs: Long) -> Unit,
     val onReorder: (fromIndex: Int, toIndex: Int) -> Unit,
     val onEndGesture: () -> Unit,
+    val onSelectAudio: (String?) -> Unit,
+    val onMoveAudio: (id: String, startMs: Long) -> Unit,
+    val onTrimAudioStart: (id: String, edgeMs: Long) -> Unit,
+    val onTrimAudioEnd: (id: String, edgeMs: Long) -> Unit,
 )
 
 private val RowHeight = 44.dp
@@ -154,6 +159,8 @@ private val RulerStepsMs = longArrayOf(100, 200, 500, 1_000, 2_000, 5_000, 10_00
 fun LayerTimeline(
     layers: List<Layer>,
     selectedId: String?,
+    audio: List<AudioClip>,
+    selectedAudioId: String?,
     markers: List<Long>,
     engine: LayerPreviewEngine,
     zoom: TimelineZoom,
@@ -163,6 +170,7 @@ fun LayerTimeline(
     allMuted: Boolean,
     onToggleMuteAll: () -> Unit,
     onSoon: (String) -> Unit,
+    onAddAudio: () -> Unit,
     onAdd: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -290,7 +298,12 @@ fun LayerTimeline(
                     if (layers.isEmpty()) {
                         Box(Modifier.fillMaxWidth().height(RowHeight + RowGap)) { mainExtras() }
                     }
-                    TrackPlaceholderRow("♪", "Add audio", centerPx, pxPerMs, engine, totalMs) { onSoon("Audio") }
+                    for (clip in audio) {
+                        key(clip.id) {
+                            AudioRow(clip, audio, layers, clip.id == selectedAudioId, centerPx, pxPerMs, engine, actions)
+                        }
+                    }
+                    TrackPlaceholderRow("♪", "Add audio", centerPx, pxPerMs, engine, totalMs, onAddAudio)
                     TrackPlaceholderRow("T", "Add text", centerPx, pxPerMs, engine, totalMs) { onSoon("Text") }
                 }
             }
@@ -664,6 +677,184 @@ private fun ClipStrip(
             drawLine(grip, Offset(right - handleW / 2f, h * 0.3f), Offset(right - handleW / 2f, h * 0.7f), strokeWidth = 2.dp.toPx())
         }
     }
+}
+
+
+// ------------------------------------------------------------------------------------- audio rows
+
+private val AudioColor = Color(0xFF1F5566)
+
+/** One background-audio clip: a coloured strip with its name; selectable, movable and trimmable like a layer. */
+@Composable
+private fun AudioRow(
+    clip: AudioClip,
+    allAudio: List<AudioClip>,
+    layers: List<Layer>,
+    selected: Boolean,
+    centerPx: Float,
+    pxPerMs: Float,
+    engine: LayerPreviewEngine,
+    actions: TimelineActions,
+) {
+    val haptics = LocalHapticFeedback.current
+    val measurer = rememberTextMeasurer()
+    val style = remember { TextStyle(color = Color.White, fontSize = 11.sp) }
+    val clipState = rememberUpdatedState(clip)
+    val audioState = rememberUpdatedState(allAudio)
+    val layersState = rememberUpdatedState(layers)
+    val selectedState = rememberUpdatedState(selected)
+    val pxState = rememberUpdatedState(pxPerMs)
+    val centerState = rememberUpdatedState(centerPx)
+
+    Canvas(
+        Modifier
+            .fillMaxWidth()
+            .height(PlaceholderHeight + RowGap)
+            .pointerInput(clip.id) {
+                audioGestures(
+                    clipState, audioState, layersState, selectedState, pxState, centerState, engine, actions,
+                    onLongPress = { haptics.performHapticFeedback(HapticFeedbackType.LongPress) },
+                )
+            },
+    ) {
+        val left = centerPx + (clip.startMs - engine.positionMs) * pxPerMs
+        val width = clip.durationMs * pxPerMs
+        val right = left + width
+        if (right < 0f || left > size.width) return@Canvas
+        val h = PlaceholderHeight.toPx()
+        val corner = CornerRadius(6.dp.toPx())
+        drawRoundRect(AudioColor, Offset(left, 0f), Size(width, h), corner)
+
+        // Fade ramps.
+        val ramp = Color(0x99FFFFFF)
+        if (clip.fadeInMs > 0L) {
+            drawLine(ramp, Offset(left, h), Offset(left + clip.fadeInMs * pxPerMs, h * 0.18f), strokeWidth = 1.5.dp.toPx())
+        }
+        if (clip.fadeOutMs > 0L) {
+            drawLine(ramp, Offset(right - clip.fadeOutMs * pxPerMs, h * 0.18f), Offset(right, h), strokeWidth = 1.5.dp.toPx())
+        }
+
+        val textLeft = max(left, 0f) + 12.dp.toPx()
+        val maxTextWidth = (min(right, size.width) - textLeft - 10.dp.toPx()).toInt()
+        if (maxTextWidth > 40.dp.toPx()) {
+            val label = measurer.measure(
+                text = "♪  ${clip.name}",
+                style = style,
+                overflow = TextOverflow.Ellipsis,
+                softWrap = false,
+                maxLines = 1,
+                constraints = Constraints(maxWidth = maxTextWidth),
+            )
+            drawText(label, topLeft = Offset(textLeft, (h - label.size.height) / 2f))
+        }
+
+        if (selected) {
+            drawRoundRect(Color.White, Offset(left, 0f), Size(width, h), corner, style = Stroke(width = 2.dp.toPx()))
+            val handleW = 10.dp.toPx()
+            val grip = Color(0xFF333336)
+            drawRoundRect(Color.White, Offset(left, 0f), Size(handleW, h), corner)
+            drawRoundRect(Color.White, Offset(right - handleW, 0f), Size(handleW, h), corner)
+            drawLine(grip, Offset(left + handleW / 2f, h * 0.3f), Offset(left + handleW / 2f, h * 0.7f), strokeWidth = 2.dp.toPx())
+            drawLine(grip, Offset(right - handleW / 2f, h * 0.3f), Offset(right - handleW / 2f, h * 0.7f), strokeWidth = 2.dp.toPx())
+        }
+    }
+}
+
+private suspend fun PointerInputScope.audioGestures(
+    clipState: State<AudioClip>,
+    audioState: State<List<AudioClip>>,
+    layersState: State<List<Layer>>,
+    selectedState: State<Boolean>,
+    pxState: State<Float>,
+    centerState: State<Float>,
+    engine: LayerPreviewEngine,
+    actions: TimelineActions,
+    onLongPress: () -> Unit,
+) {
+    val edgeGrabPx = EdgeGrab.toPx()
+    val snapPx = 10.dp.toPx()
+
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        if (down.isConsumed) return@awaitEachGesture
+
+        val clip = clipState.value
+        val pxPerMs = pxState.value
+        val left = centerState.value + (clip.startMs - engine.positionMs) * pxPerMs
+        val right = left + clip.durationMs * pxPerMs
+        val x = down.position.x
+        val onClip = x >= left && x <= right
+        val selected = selectedState.value
+        val grabLeft = selected && onClip && x <= left + edgeGrabPx
+        val grabRight = selected && onClip && !grabLeft && x >= right - edgeGrabPx
+
+        if (grabLeft || grabRight) {
+            var over = 0f
+            val moved = awaitHorizontalTouchSlopOrCancellation(down.id) { change, overSlop ->
+                change.consume()
+                over = overSlop
+            }
+            if (moved != null) {
+                actions.onBeginGesture()
+                var edge = (if (grabLeft) clip.startMs else clip.endMs).toFloat() + over / pxPerMs
+                fun push() {
+                    if (grabLeft) actions.onTrimAudioStart(clip.id, edge.roundToLong())
+                    else actions.onTrimAudioEnd(clip.id, edge.roundToLong())
+                }
+                push()
+                horizontalDrag(moved.id) { change ->
+                    edge += change.positionChange().x / pxState.value
+                    change.consume()
+                    push()
+                }
+                actions.onEndGesture()
+            }
+            return@awaitEachGesture
+        }
+
+        val longPress = awaitLongPressOrCancellation(down.id)
+        if (longPress == null) {
+            val change = currentEvent.changes.firstOrNull { it.id == down.id }
+            if (change != null && !change.pressed) actions.onSelectAudio(if (onClip) clip.id else null)
+            return@awaitEachGesture
+        }
+        if (!onClip) return@awaitEachGesture
+
+        onLongPress()
+        actions.onSelectAudio(clip.id)
+        actions.onBeginGesture()
+        var raw = clip.startMs.toFloat()
+        drag(longPress.id) { change ->
+            raw += change.positionChange().x / pxState.value
+            change.consume()
+            val targets = ArrayList<Long>()
+            targets += 0L
+            targets += engine.positionMs
+            layersState.value.forEach { targets += it.startMs; targets += it.endMs }
+            audioState.value.forEach { if (it.id != clip.id) { targets += it.startMs; targets += it.endMs } }
+            actions.onMoveAudio(clip.id, snapToTargets(raw, clip.durationMs, targets, snapPx / pxState.value))
+        }
+        actions.onEndGesture()
+    }
+}
+
+/** Snaps a dragged clip's start (or end) to the nearest target within [thresholdMs]. */
+private fun snapToTargets(raw: Float, durationMs: Long, targets: List<Long>, thresholdMs: Float): Long {
+    var best = raw
+    var bestDist = thresholdMs
+    for (target in targets) {
+        val dStart = abs(raw - target)
+        if (dStart < bestDist) {
+            bestDist = dStart
+            best = target.toFloat()
+        }
+        val dEnd = abs(raw + durationMs - target)
+        if (dEnd < bestDist) {
+            bestDist = dEnd
+            best = (target - durationMs).toFloat()
+        }
+    }
+    return best.roundToLong().coerceAtLeast(0L)
 }
 
 // --------------------------------------------------------------------------------------- gestures

@@ -5,11 +5,17 @@ import androidx.lifecycle.viewModelScope
 import com.djvdoedit.AppContainer
 import com.djvdoedit.data.project.ProjectJson
 import com.djvdoedit.domain.EditOperations
+import com.djvdoedit.domain.model.AudioClip
 import com.djvdoedit.domain.model.CanvasAspect
 import com.djvdoedit.domain.model.Clip
 import com.djvdoedit.domain.model.Project
 import com.djvdoedit.domain.model.Timeline
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.provider.OpenableColumns
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -21,6 +27,9 @@ import kotlin.math.abs
 data class EditorUiState(
     val project: Project? = null,
     val selectedLayerId: String? = null,
+    val selectedAudioId: String? = null,
+    /** One-shot message for a toast (e.g. an audio file that could not be read). */
+    val message: String? = null,
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
     val loading: Boolean = true,
@@ -55,7 +64,90 @@ class EditorViewModel(
 
     private val timeline: Timeline? get() = _state.value.project?.timeline
 
-    fun select(layerId: String?) = _state.update { it.copy(selectedLayerId = layerId) }
+    fun select(layerId: String?) = _state.update { it.copy(selectedLayerId = layerId, selectedAudioId = null) }
+
+    fun selectAudio(audioId: String?) = _state.update { it.copy(selectedAudioId = audioId, selectedLayerId = null) }
+
+    fun consumeMessage() = _state.update { it.copy(message = null) }
+
+    // ----------------------------------------------------------------------------- background audio
+
+    /** Adds the audio of [uriString] (an audio file, or a video whose sound is wanted) at [atMs]. */
+    fun addAudio(uriString: String, atMs: Long) {
+        viewModelScope.launch {
+            val info = withContext(Dispatchers.IO) { readAudioInfo(uriString) }
+            if (info == null) {
+                _state.update { it.copy(message = "Could not read that audio file") }
+                return@launch
+            }
+            val tl = timeline ?: return@launch
+            val clip = AudioClip(uri = uriString, name = info.first, sourceDurationMs = info.second, startMs = atMs.coerceAtLeast(0L))
+            commit(EditOperations.addAudio(tl, clip))
+            _state.update { it.copy(selectedAudioId = clip.id, selectedLayerId = null) }
+        }
+    }
+
+    private fun readAudioInfo(uriString: String): Pair<String, Long>? {
+        val context = container.context
+        val uri = Uri.parse(uriString)
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(context, uri)
+            val duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: return null
+            if (duration <= 0L) return null
+            val name = runCatching {
+                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) c.getString(0) else null
+                }
+            }.getOrNull() ?: uri.lastPathSegment ?: "Audio"
+            name to duration
+        } catch (e: Exception) {
+            null
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    fun deleteSelectedAudio() {
+        val tl = timeline ?: return
+        val id = _state.value.selectedAudioId ?: return
+        commit(EditOperations.deleteAudio(tl, id))
+        _state.update { it.copy(selectedAudioId = null) }
+    }
+
+    fun splitSelectedAudioAt(timelineMs: Long) {
+        val tl = timeline ?: return
+        val id = _state.value.selectedAudioId ?: return
+        val (newTimeline, rightId) = EditOperations.splitAudio(tl, id, timelineMs) ?: return
+        commit(newTimeline)
+        _state.update { it.copy(selectedAudioId = rightId) }
+    }
+
+    fun liveMoveAudio(id: String, startMs: Long) {
+        val base = gestureBase ?: return
+        applyLive(EditOperations.moveAudioTo(base, id, startMs))
+    }
+
+    fun liveTrimAudioStart(id: String, edgeMs: Long) {
+        val base = gestureBase ?: return
+        applyLive(EditOperations.trimAudioStartTo(base, id, edgeMs))
+    }
+
+    fun liveTrimAudioEnd(id: String, edgeMs: Long) {
+        val base = gestureBase ?: return
+        applyLive(EditOperations.trimAudioEndTo(base, id, edgeMs))
+    }
+
+    /** Slider drags: wrap in beginGesture()/endGesture() so a whole drag is one undo step. */
+    fun liveAudioVolume(id: String, volume: Float) {
+        val base = gestureBase ?: return
+        applyLive(EditOperations.setAudioVolume(base, id, volume))
+    }
+
+    fun liveAudioFades(id: String, fadeInMs: Long, fadeOutMs: Long) {
+        val base = gestureBase ?: return
+        applyLive(EditOperations.setAudioFades(base, id, fadeInMs, fadeOutMs))
+    }
 
     // ------------------------------------------------------------------ discrete edits (undoable)
 
@@ -232,6 +324,7 @@ class EditorViewModel(
             s.copy(
                 project = project.copy(timeline = newTimeline, updatedAt = System.currentTimeMillis()),
                 selectedLayerId = selected?.takeIf { id -> newTimeline.layers.any { it.id == id } },
+                selectedAudioId = s.selectedAudioId?.takeIf { id -> newTimeline.audio.any { it.id == id } },
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),
             )

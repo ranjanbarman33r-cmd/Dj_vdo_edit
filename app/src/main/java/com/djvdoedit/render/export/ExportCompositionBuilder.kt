@@ -39,25 +39,60 @@ object ExportCompositionBuilder {
         val fit = Presentation.createForWidthAndHeight(size.width, size.height, Presentation.LAYOUT_SCALE_TO_FIT)
         val byStart = layers.sortedBy { it.startMs }
         val overlapping = byStart.zipWithNext().any { (a, b) -> b.startMs < a.endMs - OVERLAP_TOLERANCE_MS }
+        val hasGaps = byStart.first().startMs > OVERLAP_TOLERANCE_MS ||
+            byStart.zipWithNext().any { (a, b) -> b.startMs > a.endMs + OVERLAP_TOLERANCE_MS }
+        // Background audio is placed on the real timeline, so gaps between layers must be kept when it is used.
+        val preserveTime = overlapping || (hasGaps && timeline.audio.isNotEmpty())
+        val totalMs = layers.maxOf { it.endMs }
 
-        val builder = if (!overlapping) {
-            val items = byStart.map { clipItem(it, null) }
-            Composition.Builder(EditedMediaItemSequence.Builder(items).build())
+        val sequences = ArrayList<EditedMediaItemSequence>()
+        if (!preserveTime) {
+            sequences += EditedMediaItemSequence.Builder(byStart.map { clipItem(it, null) }).build()
         } else {
             val spacer = transparentSpacer(context, size)
             // `layers` is bottom -> top, which becomes the sequence order.
-            val sequences = layers.map { layer ->
+            layers.forEach { layer ->
                 val items = ArrayList<EditedMediaItem>()
                 if (layer.startMs > 0L) items += spacerItem(spacer, layer.startMs)
                 items += clipItem(layer, fit)
-                EditedMediaItemSequence.Builder(items).build()
+                sequences += EditedMediaItemSequence.Builder(items).build()
             }
-            Composition.Builder(sequences).experimentalSetForceAudioTrack(true)
         }
+        // Background sounds: one audio-only sequence each, so they can overlap and are mixed with the video audio.
+        sequences += audioSequences(timeline, totalMs)
+
+        val builder = Composition.Builder(sequences)
+        if (preserveTime) builder.experimentalSetForceAudioTrack(true)
         return builder
             .setEffects(Effects(emptyList<AudioProcessor>(), listOf(fit)))
             .build()
     }
+
+    private fun audioSequences(timeline: Timeline, totalMs: Long): List<EditedMediaItemSequence> =
+        timeline.audio.mapNotNull { a ->
+            if (a.startMs >= totalMs) return@mapNotNull null
+            val endOnTimeline = minOf(a.endMs, totalMs)
+            val durationMs = endOnTimeline - a.startMs
+            if (durationMs < 50L) return@mapNotNull null
+            val mediaItem = MediaItem.Builder()
+                .setUri(a.uri)
+                .setClippingConfiguration(
+                    MediaItem.ClippingConfiguration.Builder()
+                        .setStartPositionMs(a.trimStartMs)
+                        .setEndPositionMs(a.trimStartMs + durationMs)
+                        .build(),
+                )
+                .build()
+            val item = EditedMediaItem.Builder(mediaItem).setRemoveVideo(true)
+            val needsGain = a.volume != 1f || a.fadeInMs > 0L || a.fadeOutMs > 0L
+            if (needsGain) {
+                val gain = AudioGainProcessor(a.volume, a.fadeInMs, a.fadeOutMs, durationMs)
+                item.setEffects(Effects(listOf<AudioProcessor>(gain), emptyList<Effect>()))
+            }
+            val sequence = EditedMediaItemSequence.Builder()
+            if (a.startMs > 0L) sequence.addGap(a.startMs * 1000L)
+            sequence.addItem(item.build()).build()
+        }
 
     internal fun clipItem(layer: Layer, fit: Presentation?, removeAudio: Boolean = false): EditedMediaItem {
         val clip = layer.clip

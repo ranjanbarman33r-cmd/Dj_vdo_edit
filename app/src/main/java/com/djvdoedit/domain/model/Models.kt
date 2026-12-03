@@ -48,8 +48,50 @@ data class Layer(
             .coerceIn(clip.trimStartMs, clip.trimEndMs)
 }
 
-/** Layer stack ordered bottom -> top: index 0 is drawn first (lowest), the last layer is on top. */
-data class Timeline(val layers: List<Layer> = emptyList()) {
+/** A background sound on the timeline: music, a voice-over, or the audio of any video file. */
+data class AudioClip(
+    val id: String = UUID.randomUUID().toString(),
+    val uri: String,
+    val name: String,
+    val sourceDurationMs: Long,
+    val startMs: Long = 0L,
+    val trimStartMs: Long = 0L,
+    val trimEndMs: Long = sourceDurationMs,
+    /** 0..1 */
+    val volume: Float = 1f,
+    val fadeInMs: Long = 0L,
+    val fadeOutMs: Long = 0L,
+) {
+    val durationMs: Long get() = trimEndMs - trimStartMs
+    val endMs: Long get() = startMs + durationMs
+
+    fun isActiveAt(timelineMs: Long): Boolean = timelineMs >= startMs && timelineMs < endMs
+
+    fun sourcePositionAt(timelineMs: Long): Long =
+        (trimStartMs + (timelineMs - startMs)).coerceIn(trimStartMs, trimEndMs)
+
+    /** Volume at [timelineMs] including the fade in / fade out ramps. */
+    fun gainAt(timelineMs: Long): Float {
+        var g = volume
+        val fromStart = timelineMs - startMs
+        val toEnd = endMs - timelineMs
+        if (fadeInMs > 0 && fromStart < fadeInMs) g *= (fromStart.toFloat() / fadeInMs).coerceIn(0f, 1f)
+        if (fadeOutMs > 0 && toEnd < fadeOutMs) g *= (toEnd.toFloat() / fadeOutMs).coerceIn(0f, 1f)
+        return g
+    }
+
+    /** Fades can never be longer than the clip itself. */
+    fun withClampedFades(): AudioClip {
+        val inMs = fadeInMs.coerceIn(0L, durationMs)
+        return copy(fadeInMs = inMs, fadeOutMs = fadeOutMs.coerceIn(0L, durationMs - inMs))
+    }
+}
+
+/**
+ * Layer stack ordered bottom -> top: index 0 is drawn first (lowest), the last layer is on top.
+ * [audio] are background sounds, mixed in under the layers' own sound.
+ */
+data class Timeline(val layers: List<Layer> = emptyList(), val audio: List<AudioClip> = emptyList()) {
     val durationMs: Long get() = layers.maxOfOrNull { it.endMs } ?: 0L
 }
 

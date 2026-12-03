@@ -10,12 +10,14 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
+import com.djvdoedit.domain.model.AudioClip
 import com.djvdoedit.domain.model.Layer
 import com.djvdoedit.render.cache.ChunkState
 import com.djvdoedit.render.cache.RenderCache
@@ -41,6 +43,16 @@ class LayerPreviewEngine(private val context: Context, private val cache: Render
         var needsSeek = true
         var lastSeekAt = 0L
     }
+
+    private class AudioSlot(val clipId: String, val player: ExoPlayer) {
+        var uri: String? = null
+        var needsSeek = true
+        var lastSeekAt = 0L
+    }
+
+    // Background audio: one audio-only player per active (or about to start) audio clip.
+    private val audioSlots = HashMap<String, AudioSlot>()
+    private var audioClips: List<AudioClip> = emptyList()
 
     private val slots = LinkedHashMap<String, Slot>()
     private val views = HashMap<String, TextureView>()
@@ -99,6 +111,11 @@ class LayerPreviewEngine(private val context: Context, private val cache: Render
 
     // --------------------------------------------------------------------------------- public API
 
+    fun setAudio(newAudio: List<AudioClip>) {
+        audioClips = newAudio
+        reconcileAudio(forceSeek = false)
+    }
+
     fun setLayers(newLayers: List<Layer>) {
         layers = newLayers
         totalMs = newLayers.maxOfOrNull { it.endMs } ?: 0L
@@ -126,7 +143,9 @@ class LayerPreviewEngine(private val context: Context, private val cache: Render
     }
 
     fun pause() {
-        if (!isPlaying && slots.values.none { it.player.playWhenReady } && cachedPlayer?.playWhenReady != true) return
+        if (!isPlaying && slots.values.none { it.player.playWhenReady } && cachedPlayer?.playWhenReady != true &&
+            audioSlots.values.none { it.player.playWhenReady }
+        ) return
         isPlaying = false
         waitingForRender = false
         holding = false
@@ -134,6 +153,7 @@ class LayerPreviewEngine(private val context: Context, private val cache: Render
         Choreographer.getInstance().removeFrameCallback(frameCallback)
         slots.values.forEach { it.player.playWhenReady = false }
         cachedPlayer?.playWhenReady = false
+        audioSlots.values.forEach { it.player.playWhenReady = false }
     }
 
     /** While the finger is scrubbing, snap to keyframes for instant response. */
@@ -170,6 +190,8 @@ class LayerPreviewEngine(private val context: Context, private val cache: Render
 
     fun release() {
         pause()
+        audioSlots.values.forEach { it.player.release() }
+        audioSlots.clear()
         cachedPlayer?.release()
         cachedPlayer = null
         slots.values.forEach { it.player.release() }
@@ -211,6 +233,7 @@ class LayerPreviewEngine(private val context: Context, private val cache: Render
         if (!holding) {
             holding = true
             slots.values.forEach { it.player.playWhenReady = false }
+            audioSlots.values.forEach { it.player.playWhenReady = false }
         }
         rebaseClock()
         return true
@@ -241,6 +264,7 @@ class LayerPreviewEngine(private val context: Context, private val cache: Render
         holding = false
         slots.values.forEach { it.player.playWhenReady = false }
         cachedPlayer?.playWhenReady = false
+        audioSlots.values.forEach { it.player.playWhenReady = false }
         cache?.ensureRendering()
     }
 
@@ -285,6 +309,66 @@ class LayerPreviewEngine(private val context: Context, private val cache: Render
 
     /** Brings the pool of players in line with the layers and the playhead. */
     private fun reconcile(forceSeek: Boolean) {
+        reconcileVideo(forceSeek)
+        reconcileAudio(forceSeek)
+    }
+
+    /** Keeps the background-audio players on the playhead, with fades applied as a per-frame volume. */
+    private fun reconcileAudio(forceSeek: Boolean) {
+        val pos = positionMs
+        val wantPlay = isPlaying && !waitingForRender && !holding
+        val wanted = audioClips
+            .filter { it.isActiveAt(pos) || (it.startMs > pos && it.startMs - pos <= PREWARM_MS) }
+            .take(MAX_AUDIO)
+        val wantedIds = wanted.map { it.id }.toHashSet()
+        val iterator = audioSlots.entries.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            if (entry.key !in wantedIds) {
+                entry.value.player.release()
+                iterator.remove()
+            }
+        }
+        val now = SystemClock.elapsedRealtime()
+        for (clip in wanted) {
+            val slot = audioSlots.getOrPut(clip.id) { AudioSlot(clip.id, createAudioPlayer()) }
+            val player = slot.player
+            if (slot.uri != clip.uri) {
+                slot.uri = clip.uri
+                player.setMediaItem(MediaItem.fromUri(clip.uri))
+                player.prepare()
+                slot.needsSeek = true
+            }
+            if (clip.isActiveAt(pos)) {
+                player.volume = clip.gainAt(pos).coerceIn(0f, 1f)
+                val target = clip.sourcePositionAt(pos)
+                val drift = abs(player.currentPosition - target)
+                val threshold = if (isPlaying) PLAY_DRIFT_MS else IDLE_DRIFT_MS
+                if (forceSeek || slot.needsSeek || (drift > threshold && now - slot.lastSeekAt > SEEK_COOLDOWN_MS)) {
+                    player.seekTo(target)
+                    slot.needsSeek = false
+                    slot.lastSeekAt = now
+                }
+                if (player.playWhenReady != wantPlay) player.playWhenReady = wantPlay
+            } else {
+                if (player.playWhenReady) player.playWhenReady = false
+                if (slot.needsSeek) {
+                    player.seekTo(clip.trimStartMs)
+                    slot.needsSeek = false
+                }
+            }
+        }
+    }
+
+    private fun createAudioPlayer(): ExoPlayer = ExoPlayer.Builder(context).build().apply {
+        // Sound only: a video file used as a sound source must not decode its picture.
+        trackSelectionParameters = trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
+            .build()
+        playWhenReady = false
+    }
+
+    private fun reconcileVideo(forceSeek: Boolean) {
         val pos = positionMs
         var suppressLive = false
         if (cache != null) {
@@ -467,6 +551,7 @@ class LayerPreviewEngine(private val context: Context, private val cache: Render
         const val IDLE_DRIFT_MS = 60L
         const val SEEK_COOLDOWN_MS = 600L
         const val MAX_PLAYLIST = 40
+        const val MAX_AUDIO = 3
         const val MAX_HOLD_MS = 3000L
         const val PREVIEW_MAX_WIDTH = 1280
         const val PREVIEW_MAX_HEIGHT = 720

@@ -1,6 +1,9 @@
 package com.djvdoedit.ui.editor
 
+import android.content.Intent
 import android.view.TextureView
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -36,6 +39,7 @@ import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.FilterVintage
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Speed
@@ -54,6 +58,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -83,6 +88,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.djvdoedit.domain.model.AudioClip
 import com.djvdoedit.domain.model.CanvasAspect
 import com.djvdoedit.domain.model.Layer
 import com.djvdoedit.domain.model.Timeline
@@ -127,12 +133,34 @@ fun EditorScreen(
     val project = state.project
     val layers = project?.timeline?.layers ?: emptyList()
     val selected = layers.firstOrNull { it.id == state.selectedLayerId }
+    val audio = project?.timeline?.audio ?: emptyList()
+    val selectedAudio = audio.firstOrNull { it.id == state.selectedAudioId }
 
     // The cache must know the new layers before the engine looks for ready chunks.
     val canvas = project?.canvas
     LaunchedEffect(layers, canvas, quality) {
         if (canvas != null) cache.update(Timeline(layers), canvas, quality)
         engine.setLayers(layers)
+    }
+
+    LaunchedEffect(audio) { engine.setAudio(audio) }
+
+    // Background audio comes from the system file picker (audio files, or the sound of a video).
+    val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            vm.addAudio(uri.toString(), engine.positionMs)
+        }
+    }
+    fun pickAudio() = audioPicker.launch(arrayOf("audio/*", "video/*"))
+
+    LaunchedEffect(state.message) {
+        state.message?.let {
+            Toast.makeText(context, it, Toast.LENGTH_SHORT).show()
+            vm.consumeMessage()
+        }
     }
 
     LaunchedEffect(pickedClipsJson) {
@@ -163,13 +191,22 @@ fun EditorScreen(
                 engine.endScrub()
                 cache.resumeRendering()
             },
+            onSelectAudio = vm::selectAudio,
+            onMoveAudio = vm::liveMoveAudio,
+            onTrimAudioStart = vm::liveTrimAudioStart,
+            onTrimAudioEnd = vm::liveTrimAudioEnd,
         )
     }
 
     var fullscreen by remember { mutableStateOf(false) }
     var speedOpen by remember { mutableStateOf(false) }
     var settingsOpen by remember { mutableStateOf(false) }
-    LaunchedEffect(state.selectedLayerId) { speedOpen = false }
+    // 0 = none, 1 = volume panel, 2 = fade panel (for the selected audio clip)
+    var audioPanel by remember { mutableStateOf(0) }
+    LaunchedEffect(state.selectedLayerId, state.selectedAudioId) {
+        speedOpen = false
+        audioPanel = 0
+    }
 
     fun soon(feature: String) {
         Toast.makeText(context, "$feature is coming soon", Toast.LENGTH_SHORT).show()
@@ -218,6 +255,8 @@ fun EditorScreen(
                     LayerTimeline(
                         layers = layers,
                         selectedId = state.selectedLayerId,
+                        audio = audio,
+                        selectedAudioId = state.selectedAudioId,
                         markers = project.markers,
                         engine = engine,
                         zoom = zoom,
@@ -227,20 +266,34 @@ fun EditorScreen(
                         allMuted = layers.isNotEmpty() && layers.all { it.clip.muted },
                         onToggleMuteAll = vm::toggleMuteAll,
                         onSoon = ::soon,
+                        onAddAudio = ::pickAudio,
                         onAdd = onAddClips,
                         modifier = Modifier.fillMaxWidth().height(timelineHeight),
                     )
                     if (speedOpen && selected != null) {
                         SpeedRow(selected.clip.speed, vm::setSpeedSelected)
                     }
-                    if (selected == null) {
+                    if (selectedAudio != null) {
+                        when (audioPanel) {
+                            1 -> AudioVolumeRow(selectedAudio, vm)
+                            2 -> AudioFadeRow(selectedAudio, vm)
+                        }
+                        AudioToolbar(
+                            panel = audioPanel,
+                            onBack = { vm.selectAudio(null) },
+                            onVolume = { audioPanel = if (audioPanel == 1) 0 else 1 },
+                            onFade = { audioPanel = if (audioPanel == 2) 0 else 2 },
+                            onSplit = { vm.splitSelectedAudioAt(engine.positionMs) },
+                            onDelete = vm::deleteSelectedAudio,
+                        )
+                    } else if (selected == null) {
                         RootToolbar(
                             onEdit = {
                                 val target = layers.lastOrNull { it.isActiveAt(engine.positionMs) } ?: layers.lastOrNull()
                                 if (target != null) vm.select(target.id)
                                 else Toast.makeText(context, "Add a video first", Toast.LENGTH_SHORT).show()
                             },
-                            onAudio = { soon("Audio") },
+                            onAudio = ::pickAudio,
                             onText = { soon("Text") },
                             onEffects = { soon("Effects") },
                             onOverlay = onAddClips,
@@ -536,6 +589,106 @@ private fun ClipToolbar(
                 )
                 ToolItem(Icons.Filled.Delete, "Delete", true, onDelete)
             }
+        }
+    }
+}
+
+/** Bottom menu when a background-audio clip is selected. */
+@Composable
+private fun AudioToolbar(
+    panel: Int,
+    onBack: () -> Unit,
+    onVolume: () -> Unit,
+    onFade: () -> Unit,
+    onSplit: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    ToolbarFrame {
+        Row(Modifier.fillMaxWidth().height(ToolbarHeight), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack, modifier = Modifier.width(52.dp)) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = EditorPalette.Icon)
+            }
+            Box(Modifier.width(1.dp).height(30.dp).background(EditorPalette.Divider))
+            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp)) {
+                ToolItem(Icons.AutoMirrored.Filled.VolumeUp, "Volume", true, onVolume, highlighted = panel == 1)
+                ToolItem(Icons.Filled.GraphicEq, "Fade", true, onFade, highlighted = panel == 2)
+                ToolItem(Icons.Filled.ContentCut, "Split", true, onSplit)
+                ToolItem(Icons.Filled.Delete, "Delete", true, onDelete)
+            }
+        }
+    }
+}
+
+@Composable
+private fun AudioVolumeRow(clip: AudioClip, vm: EditorViewModel) {
+    var dragging by remember { mutableStateOf(false) }
+    Row(
+        Modifier.fillMaxWidth().background(EditorPalette.Bar).padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("Volume", color = EditorPalette.TickMajor, fontSize = 12.sp, modifier = Modifier.width(54.dp))
+        Slider(
+            value = clip.volume,
+            onValueChange = {
+                if (!dragging) {
+                    dragging = true
+                    vm.beginGesture()
+                }
+                vm.liveAudioVolume(clip.id, it)
+            },
+            onValueChangeFinished = {
+                vm.endGesture()
+                dragging = false
+            },
+            valueRange = 0f..1f,
+            modifier = Modifier.weight(1f),
+        )
+        Text("${(clip.volume * 100).toInt()}%", color = Color.White, fontSize = 12.sp, modifier = Modifier.width(44.dp))
+    }
+}
+
+@Composable
+private fun AudioFadeRow(clip: AudioClip, vm: EditorViewModel) {
+    var dragging by remember { mutableStateOf(false) }
+    val maxFade = minOf(clip.durationMs, 5_000L).coerceAtLeast(300L).toFloat()
+    fun begin() {
+        if (!dragging) {
+            dragging = true
+            vm.beginGesture()
+        }
+    }
+    fun finish() {
+        vm.endGesture()
+        dragging = false
+    }
+    Column(Modifier.fillMaxWidth().background(EditorPalette.Bar).padding(horizontal = 16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Fade in", color = EditorPalette.TickMajor, fontSize = 12.sp, modifier = Modifier.width(54.dp))
+            Slider(
+                value = clip.fadeInMs.toFloat().coerceAtMost(maxFade),
+                onValueChange = {
+                    begin()
+                    vm.liveAudioFades(clip.id, it.toLong(), clip.fadeOutMs)
+                },
+                onValueChangeFinished = ::finish,
+                valueRange = 0f..maxFade,
+                modifier = Modifier.weight(1f),
+            )
+            Text("%.1fs".format(clip.fadeInMs / 1000f), color = Color.White, fontSize = 12.sp, modifier = Modifier.width(44.dp))
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Fade out", color = EditorPalette.TickMajor, fontSize = 12.sp, modifier = Modifier.width(54.dp))
+            Slider(
+                value = clip.fadeOutMs.toFloat().coerceAtMost(maxFade),
+                onValueChange = {
+                    begin()
+                    vm.liveAudioFades(clip.id, clip.fadeInMs, it.toLong())
+                },
+                onValueChangeFinished = ::finish,
+                valueRange = 0f..maxFade,
+                modifier = Modifier.weight(1f),
+            )
+            Text("%.1fs".format(clip.fadeOutMs / 1000f), color = Color.White, fontSize = 12.sp, modifier = Modifier.width(44.dp))
         }
     }
 }
