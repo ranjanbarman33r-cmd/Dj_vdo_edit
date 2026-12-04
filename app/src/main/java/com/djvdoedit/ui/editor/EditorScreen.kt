@@ -203,16 +203,27 @@ fun EditorScreen(
     var settingsOpen by remember { mutableStateOf(false) }
     // 0 = none, 1 = volume panel, 2 = fade panel (for the selected audio clip)
     var audioPanel by remember { mutableStateOf(0) }
+    // Effect browser for the selected layer, and which applied effect is being tuned/replaced.
+    var effectsOpen by remember { mutableStateOf(false) }
+    var activeEffectId by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(state.selectedLayerId, state.selectedAudioId) {
         speedOpen = false
         audioPanel = 0
+    }
+    LaunchedEffect(state.selectedLayerId) {
+        activeEffectId = null
+        if (state.selectedLayerId == null) effectsOpen = false
     }
 
     fun soon(feature: String) {
         Toast.makeText(context, "$feature is coming soon", Toast.LENGTH_SHORT).show()
     }
 
-    val timelineHeight = (LocalConfiguration.current.screenHeightDp * 0.30f).coerceIn(170f, 280f).dp
+    val screenHeightDp = LocalConfiguration.current.screenHeightDp
+    val effectsVisible = effectsOpen && selected != null
+    // The effect browser needs room, so the timeline shrinks while it is open.
+    val timelineHeight = if (effectsVisible) 150.dp else (screenHeightDp * 0.30f).coerceIn(170f, 280f).dp
+    val effectsHeight = (screenHeightDp * 0.40f).coerceIn(250f, 360f).dp
 
     Column(
         Modifier
@@ -270,10 +281,29 @@ fun EditorScreen(
                         onAdd = onAddClips,
                         modifier = Modifier.fillMaxWidth().height(timelineHeight),
                     )
-                    if (speedOpen && selected != null) {
+                    if (speedOpen && selected != null && !effectsVisible) {
                         SpeedRow(selected.clip.speed, vm::setSpeedSelected)
                     }
-                    if (selectedAudio != null) {
+                    if (effectsVisible && selected != null) {
+                        EffectsPanel(
+                            layer = selected,
+                            activeId = activeEffectId,
+                            onActiveChange = { activeEffectId = it },
+                            onApply = { effectId ->
+                                val current = selected.effects.firstOrNull { it.id == activeEffectId }
+                                if (current != null) vm.replaceEffectOfSelected(current.id, effectId)
+                                else activeEffectId = vm.addEffectToSelected(effectId)
+                            },
+                            onRemove = vm::removeEffectFromSelected,
+                            onClear = vm::clearEffectsOfSelected,
+                            // Dragging the intensity changes the chunk hashes every tick: hold rendering until release.
+                            onIntensityBegin = actions.onBeginGesture,
+                            onIntensity = { instanceId, value -> vm.liveEffectIntensity(selected.id, instanceId, value) },
+                            onIntensityEnd = actions.onEndGesture,
+                            onClose = { effectsOpen = false },
+                            modifier = Modifier.height(effectsHeight),
+                        )
+                    } else if (selectedAudio != null) {
                         when (audioPanel) {
                             1 -> AudioVolumeRow(selectedAudio, vm)
                             2 -> AudioFadeRow(selectedAudio, vm)
@@ -295,20 +325,29 @@ fun EditorScreen(
                             },
                             onAudio = ::pickAudio,
                             onText = { soon("Text") },
-                            onEffects = { soon("Effects") },
+                            onEffects = {
+                                val target = layers.lastOrNull { it.isActiveAt(engine.positionMs) } ?: layers.lastOrNull()
+                                if (target != null) {
+                                    vm.select(target.id)
+                                    effectsOpen = true
+                                } else {
+                                    Toast.makeText(context, "Add a video first", Toast.LENGTH_SHORT).show()
+                                }
+                            },
                             onOverlay = onAddClips,
                             onCaptions = { soon("Captions") },
                             onFilters = { soon("Filters") },
                             onFormat = { settingsOpen = true },
                             onMarker = { vm.toggleMarker(engine.positionMs, (14_000f / zoom.dpPerSecond).toLong()) },
                         )
-                    } else {
+                    } else if (!effectsVisible) {
                         ClipToolbar(
                             layer = selected,
                             speedOpen = speedOpen,
                             onBack = { vm.select(null) },
                             onSplit = { vm.splitSelectedAt(engine.positionMs) },
                             onSpeed = { speedOpen = !speedOpen },
+                            onEffects = { effectsOpen = true },
                             onMute = vm::toggleMuteSelected,
                             onCopy = vm::duplicateSelected,
                             onVisible = { vm.toggleVisible(selected.id) },
@@ -560,6 +599,7 @@ private fun ClipToolbar(
     onBack: () -> Unit,
     onSplit: () -> Unit,
     onSpeed: () -> Unit,
+    onEffects: () -> Unit,
     onMute: () -> Unit,
     onCopy: () -> Unit,
     onVisible: () -> Unit,
@@ -574,6 +614,13 @@ private fun ClipToolbar(
             Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp)) {
                 ToolItem(Icons.Filled.ContentCut, "Split", true, onSplit)
                 ToolItem(Icons.Filled.Speed, "Speed", true, onSpeed, highlighted = speedOpen)
+                ToolItem(
+                    Icons.Filled.AutoAwesome,
+                    if (layer.effects.isEmpty()) "Effects" else "Effects ·${layer.effects.size}",
+                    true,
+                    onEffects,
+                    highlighted = layer.effects.isNotEmpty(),
+                )
                 ToolItem(
                     if (layer.clip.muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
                     if (layer.clip.muted) "Unmute" else "Volume",

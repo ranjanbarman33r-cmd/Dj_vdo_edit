@@ -27,6 +27,12 @@ app/src/main/java/com/djvdoedit/
 - Scrubbing uses keyframe seeks while the finger is down and one exact seek on release.
 - Export runs in `WorkManager` with Media3 Transformer (hardware MediaCodec) at full quality.
 
+## Effects
+
+All effects run in one GLSL ES 1.00 shader (`assets/shaders/effects_es2.glsl`) driven by `render/effects/ShaderEffect.kt`
+(a Media3 `GlEffect`). `render/effects/EffectCatalog.kt` generates the preset list deterministically; preset ids
+(`k<algorithm>_<n>`) are stored in projects, so new presets must only be appended at the end of the generator.
+
 ## Roadmap
 
 - [x] Phase 1 — project scaffold, CI, timeline + preview, trim / split / delete, multi-clip merge, basic export
@@ -34,4 +40,5 @@ app/src/main/java/com/djvdoedit/
 - [x] Phase 1.2 — layer-based editor (one video = one layer, drag to move/trim/reorder with live preview), canvas shapes
 - [ ] Phase 2 — transitions: crossfade / slide transitions
 - [ ] Phase 3 — text overlays, stickers, colour filters / LUT
-- [ ] Phase 4 — audio tracks, volume mixing, fades, mute original
+- [x] Phase 4 — audio tracks, volume mixing, fades, mute original
+- [x] Phase 5 — effect system: ~1650 presets (10 categories) built from 44 GLSL algorithms, up to 6 stacked effects per layer, per-effect intensity, search, `fx N` badge on the timeline. Effects are baked into the green cached preview and the export; the live (not yet rendered) fallback view shows the clip without effects.

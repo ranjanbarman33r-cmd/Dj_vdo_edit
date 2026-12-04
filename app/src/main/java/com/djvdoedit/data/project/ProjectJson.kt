@@ -4,6 +4,7 @@ import com.djvdoedit.domain.EditOperations
 import com.djvdoedit.domain.model.AudioClip
 import com.djvdoedit.domain.model.CanvasAspect
 import com.djvdoedit.domain.model.Clip
+import com.djvdoedit.domain.model.EffectInstance
 import com.djvdoedit.domain.model.Layer
 import com.djvdoedit.domain.model.Project
 import com.djvdoedit.domain.model.Timeline
@@ -38,6 +39,24 @@ object ProjectJson {
         )
     }
 
+    private fun effectsToJson(effects: List<EffectInstance>): JSONArray {
+        val arr = JSONArray()
+        effects.forEach { e ->
+            arr.put(JSONObject().put("id", e.id).put("effectId", e.effectId).put("intensity", e.intensity.toDouble()))
+        }
+        return arr
+    }
+
+    private fun effectsFromJson(arr: JSONArray?): List<EffectInstance> =
+        if (arr == null) emptyList() else List(arr.length()) { i ->
+            val o = arr.getJSONObject(i)
+            EffectInstance(
+                id = o.getString("id"),
+                effectId = o.getString("effectId"),
+                intensity = o.optDouble("intensity", 1.0).toFloat(),
+            )
+        }
+
     fun clipsToString(clips: List<Clip>): String {
         val arr = JSONArray()
         clips.forEach { arr.put(clipToJson(it)) }
@@ -57,6 +76,7 @@ object ProjectJson {
                     .put("id", layer.id)
                     .put("startMs", layer.startMs)
                     .put("visible", layer.visible)
+                    .put("effects", effectsToJson(layer.effects))
                     .put("clip", clipToJson(layer.clip)),
             )
         }
@@ -103,6 +123,7 @@ object ProjectJson {
                         clip = clipFromJson(l.getJSONObject("clip")),
                         startMs = l.optLong("startMs", 0L),
                         visible = l.optBoolean("visible", true),
+                        effects = effectsFromJson(l.optJSONArray("effects")),
                     )
                 },
             )

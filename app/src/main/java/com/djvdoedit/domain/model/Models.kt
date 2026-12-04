@@ -30,12 +30,24 @@ data class Clip(
     val durationMs: Long get() = ((trimEndMs - trimStartMs) / speed).toLong()
 }
 
+/**
+ * One effect applied to a layer: a preset from the effect catalog ([effectId], e.g. "k13_5") and how strongly
+ * it is mixed in. Effects of a layer are applied in list order.
+ */
+data class EffectInstance(
+    val id: String = UUID.randomUUID().toString(),
+    val effectId: String,
+    /** 0..1 */
+    val intensity: Float = 1f,
+)
+
 /** A clip placed on the timeline. One video = one layer; [startMs] is where it begins on the project timeline. */
 data class Layer(
     val id: String = UUID.randomUUID().toString(),
     val clip: Clip,
     val startMs: Long = 0L,
     val visible: Boolean = true,
+    val effects: List<EffectInstance> = emptyList(),
 ) {
     val durationMs: Long get() = clip.durationMs
     val endMs: Long get() = startMs + durationMs

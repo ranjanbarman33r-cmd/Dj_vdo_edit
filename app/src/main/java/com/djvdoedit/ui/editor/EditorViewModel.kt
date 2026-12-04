@@ -194,6 +194,44 @@ class EditorViewModel(
         commit(EditOperations.setSpeed(tl, id, speed))
     }
 
+    // ---------------------------------------------------------------------------------------- effects
+
+    /** Puts catalog effect [effectId] on the selected layer. Returns the new effect's id, or null when the stack is full. */
+    fun addEffectToSelected(effectId: String): String? {
+        val tl = timeline ?: return null
+        val id = _state.value.selectedLayerId ?: return null
+        val (newTimeline, instanceId) = EditOperations.addEffect(tl, id, effectId) ?: run {
+            _state.update { it.copy(message = "A layer can have up to ${EditOperations.MAX_EFFECTS_PER_LAYER} effects") }
+            return null
+        }
+        commit(newTimeline)
+        return instanceId
+    }
+
+    fun removeEffectFromSelected(instanceId: String) {
+        val tl = timeline ?: return
+        val id = _state.value.selectedLayerId ?: return
+        commit(EditOperations.removeEffect(tl, id, instanceId))
+    }
+
+    fun clearEffectsOfSelected() {
+        val tl = timeline ?: return
+        val id = _state.value.selectedLayerId ?: return
+        commit(EditOperations.clearEffects(tl, id))
+    }
+
+    fun replaceEffectOfSelected(instanceId: String, effectId: String) {
+        val tl = timeline ?: return
+        val id = _state.value.selectedLayerId ?: return
+        commit(EditOperations.replaceEffect(tl, id, instanceId, effectId))
+    }
+
+    /** Slider drags: wrap in beginGesture()/endGesture() so a whole drag is one undo step. */
+    fun liveEffectIntensity(layerId: String, instanceId: String, intensity: Float) {
+        val base = gestureBase ?: return
+        applyLive(EditOperations.setEffectIntensity(base, layerId, instanceId, intensity))
+    }
+
     fun toggleMuteSelected() {
         val tl = timeline ?: return
         val id = _state.value.selectedLayerId ?: return

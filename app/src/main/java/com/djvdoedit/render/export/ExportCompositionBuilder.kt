@@ -16,6 +16,8 @@ import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.Effects
 import com.djvdoedit.domain.model.Layer
 import com.djvdoedit.domain.model.Timeline
+import com.djvdoedit.render.effects.EffectCatalog
+import com.djvdoedit.render.effects.ShaderEffect
 import java.io.File
 
 /**
@@ -94,7 +96,18 @@ object ExportCompositionBuilder {
             sequence.addItem(item.build()).build()
         }
 
-    internal fun clipItem(layer: Layer, fit: Presentation?, removeAudio: Boolean = false): EditedMediaItem {
+    /**
+     * @param effectOffsetMs how far into the layer this item starts (a preview chunk covers only a slice of a
+     * layer), so animated effects continue seamlessly from chunk to chunk and match the export.
+     * @param withEffects false builds the plain clip without the layer's effects.
+     */
+    internal fun clipItem(
+        layer: Layer,
+        fit: Presentation?,
+        removeAudio: Boolean = false,
+        effectOffsetMs: Long = 0L,
+        withEffects: Boolean = true,
+    ): EditedMediaItem {
         val clip = layer.clip
         val mediaItem = MediaItem.Builder()
             .setUri(clip.uri)
@@ -115,6 +128,13 @@ object ExportCompositionBuilder {
                 setPitch(1f)
             }
             video += SpeedChangeEffect(clip.speed)
+        }
+        // Effects run on the source picture, before it is fitted to the canvas, so they follow the clip's own edges.
+        if (withEffects) {
+            layer.effects.forEach { instance ->
+                val def = EffectCatalog.find(instance.effectId) ?: return@forEach
+                if (instance.intensity > 0.001f) video += ShaderEffect(def, instance.intensity, effectOffsetMs)
+            }
         }
         if (fit != null) video += fit
 

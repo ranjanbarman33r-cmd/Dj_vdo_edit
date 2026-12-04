@@ -22,6 +22,7 @@ import androidx.media3.effect.Presentation
 import com.djvdoedit.domain.model.CanvasAspect
 import com.djvdoedit.domain.model.Layer
 import com.djvdoedit.domain.model.Timeline
+import com.djvdoedit.render.effects.EffectCatalog
 import com.djvdoedit.render.export.ExportCompositionBuilder
 import com.djvdoedit.render.export.ExportSpec
 import com.djvdoedit.render.export.OutputSize
@@ -226,6 +227,14 @@ class RenderCache(private val context: Context, private val scope: CoroutineScop
                 .append(',').append(layer.sourcePositionAt(a))
                 .append(',').append(layer.sourcePositionAt(b))
                 .append(',').append(a - w0).append(',').append(b - w0)
+            // Effects change the pixels. Animated ones also depend on the time into the layer.
+            var animated = false
+            for (e in layer.effects) {
+                val def = EffectCatalog.find(e.effectId) ?: continue
+                sb.append('~').append(def.id).append(':').append((e.intensity * 100f).roundToInt())
+                if (def.animated) animated = true
+            }
+            if (animated) sb.append('@').append(a - layer.startMs)
         }
         val digest = MessageDigest.getInstance("SHA-1").digest(sb.toString().toByteArray())
         return digest.take(10).joinToString("") { "%02x".format(it) }
@@ -324,6 +333,8 @@ class RenderCache(private val context: Context, private val scope: CoroutineScop
         val fit = Presentation.createForWidthAndHeight(size.width, size.height, Presentation.LAYOUT_SCALE_TO_FIT)
         val slices = touching.mapNotNull { slice(it, w0, w1) }
         require(slices.isNotEmpty()) { "Empty chunk" }
+        // slice() re-bases layers to the chunk, so remember how far into its layer each slice starts.
+        val offsets = touching.associate { it.id to (maxOf(it.startMs, w0) - it.startMs) }
 
         // The last chunk of the timeline is shorter than CHUNK_MS.
         val windowMs = minOf(CHUNK_MS, (timeline.layers.filter { it.visible }.maxOfOrNull { it.endMs } ?: w1) - w0)
@@ -332,7 +343,7 @@ class RenderCache(private val context: Context, private val scope: CoroutineScop
         val builder = if (coversWindow) {
             // Common case: one layer fills the chunk. Same reliable path as a normal export.
             Composition.Builder(
-                EditedMediaItemSequence.Builder(listOf(ExportCompositionBuilder.clipItem(single!!, null, !withAudio))).build(),
+                EditedMediaItemSequence.Builder(listOf(ExportCompositionBuilder.clipItem(single!!, null, !withAudio, offsets[single.id] ?: 0L))).build(),
             )
         } else {
             // Several layers or a gap: a full-length transparent base (output-sized, so the compositor canvas
@@ -344,7 +355,7 @@ class RenderCache(private val context: Context, private val scope: CoroutineScop
             for (layer in slices) {
                 val items = ArrayList<EditedMediaItem>()
                 if (layer.startMs > 0L) items += ExportCompositionBuilder.spacerItem(spacer, layer.startMs)
-                items += ExportCompositionBuilder.clipItem(layer, fit, !withAudio)
+                items += ExportCompositionBuilder.clipItem(layer, fit, !withAudio, offsets[layer.id] ?: 0L)
                 sequences += EditedMediaItemSequence.Builder(items).build()
             }
             Composition.Builder(sequences).also { if (withAudio) it.experimentalSetForceAudioTrack(true) }
@@ -439,7 +450,7 @@ class RenderCache(private val context: Context, private val scope: CoroutineScop
     companion object {
         const val CHUNK_MS = 2000L
         private const val TAG = "RenderCache"
-        private const val HASH_VERSION = 2
+        private const val HASH_VERSION = 3
         private const val MIN_SLICE_MS = 60L
         private const val RENDER_TIMEOUT_MS = 90_000L
         private const val MAX_CACHE_BYTES = 800L * 1024 * 1024

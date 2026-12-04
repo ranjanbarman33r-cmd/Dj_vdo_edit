@@ -2,6 +2,7 @@ package com.djvdoedit.domain
 
 import com.djvdoedit.domain.model.AudioClip
 import com.djvdoedit.domain.model.Clip
+import com.djvdoedit.domain.model.EffectInstance
 import com.djvdoedit.domain.model.Layer
 import com.djvdoedit.domain.model.Timeline
 import java.util.UUID
@@ -42,6 +43,7 @@ object EditOperations {
             clip = layer.clip.copy(trimStartMs = splitSourceMs),
             startMs = atMs,
             visible = layer.visible,
+            effects = layer.effects.map { it.copy(id = UUID.randomUUID().toString()) },
         )
         val list = timeline.layers.toMutableList()
         list[index] = left
@@ -53,7 +55,11 @@ object EditOperations {
     fun duplicate(timeline: Timeline, layerId: String): SplitResult? {
         val index = timeline.layers.indexOfFirst { it.id == layerId }
         if (index < 0) return null
-        val copy = timeline.layers[index].copy(id = UUID.randomUUID().toString())
+        val source = timeline.layers[index]
+        val copy = source.copy(
+            id = UUID.randomUUID().toString(),
+            effects = source.effects.map { it.copy(id = UUID.randomUUID().toString()) },
+        )
         val list = timeline.layers.toMutableList()
         list.add(index + 1, copy)
         return SplitResult(timeline.copy(layers = list), copy.id)
@@ -115,6 +121,35 @@ object EditOperations {
 
     fun setAudioFades(timeline: Timeline, id: String, fadeInMs: Long, fadeOutMs: Long): Timeline =
         updateAudio(timeline, id) { it.copy(fadeInMs = fadeInMs, fadeOutMs = fadeOutMs).withClampedFades() }
+
+    // -------------------------------------------------------------------------------------- effects
+
+    const val MAX_EFFECTS_PER_LAYER = 6
+
+    /** Adds the catalog effect [effectId] on top of the layer's effect stack; returns the new instance id too. */
+    fun addEffect(timeline: Timeline, layerId: String, effectId: String): Pair<Timeline, String>? {
+        val layer = timeline.layers.firstOrNull { it.id == layerId } ?: return null
+        if (layer.effects.size >= MAX_EFFECTS_PER_LAYER) return null
+        val instance = EffectInstance(effectId = effectId)
+        return update(timeline, layerId) { it.copy(effects = it.effects + instance) } to instance.id
+    }
+
+    fun removeEffect(timeline: Timeline, layerId: String, instanceId: String): Timeline =
+        update(timeline, layerId) { l -> l.copy(effects = l.effects.filterNot { it.id == instanceId }) }
+
+    fun clearEffects(timeline: Timeline, layerId: String): Timeline =
+        update(timeline, layerId) { it.copy(effects = emptyList()) }
+
+    fun setEffectIntensity(timeline: Timeline, layerId: String, instanceId: String, intensity: Float): Timeline =
+        update(timeline, layerId) { l ->
+            l.copy(effects = l.effects.map { if (it.id == instanceId) it.copy(intensity = intensity.coerceIn(0f, 1f)) else it })
+        }
+
+    /** Replaces the effect of one stack slot with another catalog preset (keeps its intensity). */
+    fun replaceEffect(timeline: Timeline, layerId: String, instanceId: String, effectId: String): Timeline =
+        update(timeline, layerId) { l ->
+            l.copy(effects = l.effects.map { if (it.id == instanceId) it.copy(effectId = effectId) else it })
+        }
 
     fun toggleMuted(timeline: Timeline, layerId: String): Timeline =
         update(timeline, layerId) { it.copy(clip = it.clip.copy(muted = !it.clip.muted)) }

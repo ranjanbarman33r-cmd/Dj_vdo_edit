@@ -558,6 +558,7 @@ private fun ClipStrip(
     val textMeasurer = rememberTextMeasurer()
     val tilePx = with(density) { TileWidth.toPx() }
     val nameStyle = remember { TextStyle(color = Color.White, fontSize = 10.sp) }
+    val fxStyle = remember { TextStyle(color = Color(0xFFFFD66B), fontSize = 9.sp) }
 
     // Latest values for the long-lived gesture coroutine (it must not restart while a drag is running).
     val layerState = rememberUpdatedState(layer)
@@ -665,6 +666,22 @@ private fun ClipStrip(
                     }
                     drawRect(color, Offset(x0, h - lineH), Size((x1 - x0).coerceAtLeast(1f) , lineH))
                 }
+            }
+        }
+
+        // "fx N" badge: this layer has effects (they show in the green rendered preview and in the export).
+        if (layer.effects.isNotEmpty() && width > 56.dp.toPx()) {
+            val label = textMeasurer.measure("fx ${layer.effects.size}", fxStyle)
+            val bx = max(left, 0f) + (if (selected) 16.dp.toPx() else 6.dp.toPx())
+            val by = 4.dp.toPx()
+            if (bx + label.size.width + 8.dp.toPx() < right) {
+                drawRoundRect(
+                    Color(0xCC000000),
+                    Offset(bx - 4.dp.toPx(), by - 1.dp.toPx()),
+                    Size(label.size.width + 8.dp.toPx(), label.size.height + 2.dp.toPx()),
+                    CornerRadius(4.dp.toPx()),
+                )
+                drawText(label, topLeft = Offset(bx, by))
             }
         }
 
