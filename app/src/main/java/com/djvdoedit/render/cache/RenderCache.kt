@@ -30,6 +30,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -246,6 +247,8 @@ class RenderCache(private val context: Context, private val scope: CoroutineScop
         if (paused || timeline.layers.isEmpty()) return
         if (renderJob?.isActive == true) return
         renderJob = scope.launch {
+            // Let a burst of edits settle first: no render is started (and thrown away) for every tap.
+            delay(START_DELAY_MS)
             while (!paused) {
                 val index = nextChunk() ?: break
                 renderChunk(index)
@@ -343,7 +346,7 @@ class RenderCache(private val context: Context, private val scope: CoroutineScop
         val builder = if (coversWindow) {
             // Common case: one layer fills the chunk. Same reliable path as a normal export.
             Composition.Builder(
-                EditedMediaItemSequence.Builder(listOf(ExportCompositionBuilder.clipItem(single!!, null, !withAudio, offsets[single.id] ?: 0L))).build(),
+                EditedMediaItemSequence.Builder(listOf(ExportCompositionBuilder.clipItem(single!!, fit, !withAudio, offsets[single.id] ?: 0L, fitBeforeEffects = true))).build(),
             )
         } else {
             // Several layers or a gap: a full-length transparent base (output-sized, so the compositor canvas
@@ -355,7 +358,7 @@ class RenderCache(private val context: Context, private val scope: CoroutineScop
             for (layer in slices) {
                 val items = ArrayList<EditedMediaItem>()
                 if (layer.startMs > 0L) items += ExportCompositionBuilder.spacerItem(spacer, layer.startMs)
-                items += ExportCompositionBuilder.clipItem(layer, fit, !withAudio, offsets[layer.id] ?: 0L)
+                items += ExportCompositionBuilder.clipItem(layer, fit, !withAudio, offsets[layer.id] ?: 0L, fitBeforeEffects = true)
                 sequences += EditedMediaItemSequence.Builder(items).build()
             }
             Composition.Builder(sequences).also { if (withAudio) it.experimentalSetForceAudioTrack(true) }
@@ -452,6 +455,7 @@ class RenderCache(private val context: Context, private val scope: CoroutineScop
         private const val TAG = "RenderCache"
         private const val HASH_VERSION = 3
         private const val MIN_SLICE_MS = 60L
+        private const val START_DELAY_MS = 250L
         private const val RENDER_TIMEOUT_MS = 90_000L
         private const val MAX_CACHE_BYTES = 800L * 1024 * 1024
 

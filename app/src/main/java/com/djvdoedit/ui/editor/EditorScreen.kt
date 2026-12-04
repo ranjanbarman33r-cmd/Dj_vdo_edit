@@ -223,6 +223,11 @@ fun EditorScreen(
     val effectsVisible = effectsOpen && selected != null
     // The effect browser needs room, so the timeline shrinks while it is open.
     val timelineHeight = if (effectsVisible) 150.dp else (screenHeightDp * 0.30f).coerceIn(170f, 280f).dp
+    val animatedTimelineHeight by androidx.compose.animation.core.animateDpAsState(
+        timelineHeight,
+        animationSpec = androidx.compose.animation.core.tween(180),
+        label = "timelineHeight",
+    )
     val effectsHeight = (screenHeightDp * 0.40f).coerceIn(250f, 360f).dp
 
     Column(
@@ -279,7 +284,7 @@ fun EditorScreen(
                         onSoon = ::soon,
                         onAddAudio = ::pickAudio,
                         onAdd = onAddClips,
-                        modifier = Modifier.fillMaxWidth().height(timelineHeight),
+                        modifier = Modifier.fillMaxWidth().height(animatedTimelineHeight),
                     )
                     if (speedOpen && selected != null && !effectsVisible) {
                         SpeedRow(selected.clip.speed, vm::setSpeedSelected)

@@ -247,6 +247,13 @@ fun EffectsPanel(
     }
 }
 
+/** Decoded thumbnails survive scrolling and reopening the panel (about 110 small images). */
+private object ThumbCache {
+    private val cache = android.util.LruCache<String, ImageBitmap>(160)
+    fun get(id: String): ImageBitmap? = cache.get(id)
+    fun put(id: String, bitmap: ImageBitmap) { cache.put(id, bitmap) }
+}
+
 @Composable
 private fun CategoryLabel(text: String, selected: Boolean, onClick: () -> Unit) {
     Text(
@@ -260,11 +267,13 @@ private fun CategoryLabel(text: String, selected: Boolean, onClick: () -> Unit) 
 @Composable
 private fun EffectTile(def: EffectDef, applied: Boolean, onClick: () -> Unit) {
     val context = LocalContext.current
-    val thumb by produceState<ImageBitmap?>(null, def.id) {
-        value = withContext(Dispatchers.IO) {
-            runCatching {
-                context.assets.open(def.thumbnailAsset).use { BitmapFactory.decodeStream(it)?.asImageBitmap() }
-            }.getOrNull()
+    val thumb by produceState<ImageBitmap?>(ThumbCache.get(def.id), def.id) {
+        if (value == null) {
+            value = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.assets.open(def.thumbnailAsset).use { BitmapFactory.decodeStream(it)?.asImageBitmap() }
+                }.getOrNull()
+            }?.also { ThumbCache.put(def.id, it) }
         }
     }
     val shape = RoundedCornerShape(6.dp)

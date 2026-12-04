@@ -107,6 +107,7 @@ object ExportCompositionBuilder {
         removeAudio: Boolean = false,
         effectOffsetMs: Long = 0L,
         withEffects: Boolean = true,
+        fitBeforeEffects: Boolean = false,
     ): EditedMediaItem {
         val clip = layer.clip
         val mediaItem = MediaItem.Builder()
@@ -130,13 +131,15 @@ object ExportCompositionBuilder {
             video += SpeedChangeEffect(clip.speed)
         }
         // Effects run on the source picture, before it is fitted to the canvas, so they follow the clip's own edges.
+        // Preview chunks scale down first so effects run on a small frame (much cheaper than on 4K source).
+        if (fitBeforeEffects && fit != null && layer.effects.isNotEmpty()) video += fit
         if (withEffects) {
             layer.effects.forEach { instance ->
                 val def = EffectCatalog.find(instance.effectId) ?: return@forEach
                 if (instance.intensity > 0.001f) video += ShaderEffect(def, instance.intensity, effectOffsetMs)
             }
         }
-        if (fit != null) video += fit
+        if (fit != null && !(fitBeforeEffects && layer.effects.isNotEmpty())) video += fit
 
         val noAudio = removeAudio || clip.muted
         val builder = EditedMediaItem.Builder(mediaItem).setRemoveAudio(noAudio)
