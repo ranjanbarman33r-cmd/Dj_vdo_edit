@@ -1,6 +1,8 @@
 package com.djvdoedit.ui.editor
 
+import android.graphics.BitmapFactory
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,6 +35,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -40,7 +43,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -50,12 +57,14 @@ import com.djvdoedit.render.effects.EffectCatalog
 import com.djvdoedit.render.effects.EffectCategory
 import com.djvdoedit.render.effects.EffectDef
 import com.djvdoedit.ui.theme.EditorPalette
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
- * Effect browser for the selected layer: category chips, search, a grid of every preset, the layer's applied
+ * Effect browser for the selected layer: category chips, search, a grid of every effect, the layer's applied
  * effects with an intensity slider.
  *
- * Tapping a preset while one of the applied effects is selected swaps it (fast browsing); pick "+ New" to stack
+ * Tapping an effect while one of the applied effects is selected swaps it (fast browsing); pick "+ New" to stack
  * another one instead.
  */
 @Composable
@@ -90,7 +99,7 @@ fun EffectsPanel(
         Row(Modifier.fillMaxWidth().padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Effects", color = Color.White, fontSize = 14.sp)
             Text(
-                "  ${EffectCatalog.all.size} presets",
+                "  ${EffectCatalog.all.size} effects",
                 color = EditorPalette.TickMajor,
                 fontSize = 11.sp,
                 modifier = Modifier.weight(1f),
@@ -174,7 +183,7 @@ fun EffectsPanel(
                 }
             } else {
                 Text(
-                    "Tap a preset to add it · tap an applied effect to change or tune it",
+                    "Tap an effect to add it · tap an applied effect to change or tune it",
                     color = EditorPalette.TickMajor,
                     fontSize = 10.sp,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
@@ -218,9 +227,9 @@ fun EffectsPanel(
             }
         }
 
-        // Preset grid
+        // Effect grid
         LazyVerticalGrid(
-            columns = GridCells.Adaptive(78.dp),
+            columns = GridCells.Adaptive(92.dp),
             modifier = Modifier.fillMaxWidth().weight(1f),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -250,26 +259,34 @@ private fun CategoryLabel(text: String, selected: Boolean, onClick: () -> Unit) 
 
 @Composable
 private fun EffectTile(def: EffectDef, applied: Boolean, onClick: () -> Unit) {
+    val context = LocalContext.current
+    val thumb by produceState<ImageBitmap?>(null, def.id) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                context.assets.open(def.thumbnailAsset).use { BitmapFactory.decodeStream(it)?.asImageBitmap() }
+            }.getOrNull()
+        }
+    }
     val shape = RoundedCornerShape(6.dp)
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .aspectRatio(1f)
-            .clip(shape)
-            .background(Brush.linearGradient(listOf(Color(def.swatch), Color(def.swatch2))))
-            .then(if (applied) Modifier.border(BorderStroke(2.dp, Color.White), shape) else Modifier)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.BottomStart,
-    ) {
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xAA000000)))))
+    Column(Modifier.fillMaxWidth().clickable(onClick = onClick)) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .aspectRatio(1.5f)
+                .clip(shape)
+                .background(EditorPalette.Pill)
+                .then(if (applied) Modifier.border(BorderStroke(2.dp, Color.White), shape) else Modifier),
+        ) {
+            thumb?.let { Image(it, contentDescription = def.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
+        }
         Text(
             def.name,
-            color = Color.White,
-            fontSize = 9.sp,
-            lineHeight = 11.sp,
+            color = if (applied) Color.White else EditorPalette.TickMajor,
+            fontSize = 10.sp,
+            lineHeight = 12.sp,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(5.dp),
+            modifier = Modifier.padding(top = 3.dp),
         )
     }
 }

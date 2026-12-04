@@ -130,12 +130,14 @@ void main() {
     }
     c = acc / 25.0;
   } else if (k < 9.5) {
-    // 9 MOTION BLUR: p0 = angle (turns), length
+    // 9 MOTION BLUR: p0 = angle (turns), length, trail(1) / centred(0)
     float a = uP0.x * 6.2831853;
     vec2 dir = vec2(cos(a) / asp, sin(a)) * uP0.y;
     vec3 acc = vec3(0.0);
     for (int i = -6; i <= 6; i++) {
-      acc += tex(uv + dir * (float(i) / 12.0));
+      float o = float(i) / 12.0;
+      if (uP0.z > 0.5) o += 0.5; // one-sided: a trail behind the motion
+      acc += tex(uv + dir * o);
     }
     c = acc / 13.0;
   } else if (k < 10.5) {
@@ -380,9 +382,84 @@ void main() {
     dh = min(dh, 1.0 - dh);
     float keep = smoothstep(uP0.y + 0.05, uP0.y, dh) * smoothstep(0.1, 0.3, h.y);
     c = mix(vec3(luma(c)), c, keep);
-  } else {
+  } else if (k < 44.5) {
     // 44 BRIGHTNESS PULSE: p0 = depth, speed
     c *= 1.0 + uP0.x * sin(uTime * uP0.y * 6.2831853);
+  } else if (k < 45.5) {
+    // 45 SPIN BLUR: p0 = centre xy, sweep angle (turns)
+    vec2 p = (uv - uP0.xy) * vec2(asp, 1.0);
+    vec3 acc = vec3(0.0);
+    for (int i = 0; i < 13; i++) {
+      float a = (float(i) / 12.0 - 0.5) * uP0.z * 6.2831853;
+      acc += tex(rot2(p, a) / vec2(asp, 1.0) + uP0.xy);
+    }
+    c = acc / 13.0;
+  } else if (k < 46.5) {
+    // 46 CARTOON: p0 = colour levels, edge strength
+    float tl = luma(tex(uv + vec2(-px.x, -px.y)));
+    float t0 = luma(tex(uv + vec2(0.0, -px.y)));
+    float tr = luma(tex(uv + vec2(px.x, -px.y)));
+    float l0 = luma(tex(uv + vec2(-px.x, 0.0)));
+    float r0 = luma(tex(uv + vec2(px.x, 0.0)));
+    float bl = luma(tex(uv + vec2(-px.x, px.y)));
+    float b0 = luma(tex(uv + vec2(0.0, px.y)));
+    float br = luma(tex(uv + vec2(px.x, px.y)));
+    float gx = -tl - 2.0 * l0 - bl + tr + 2.0 * r0 + br;
+    float gy = -tl - 2.0 * t0 - tr + bl + 2.0 * b0 + br;
+    float e = clamp(length(vec2(gx, gy)) * uP0.y, 0.0, 1.0);
+    vec3 q = floor(c * uP0.x + 0.5) / uP0.x;
+    c = mix(q, vec3(0.0), e);
+  } else if (k < 47.5) {
+    // 47 OIL PAINT (Kuwahara): p0.x = radius in pixels
+    vec2 r = px * uP0.x;
+    vec3 m0 = vec3(0.0); vec3 m1 = vec3(0.0); vec3 m2 = vec3(0.0); vec3 m3 = vec3(0.0);
+    vec3 s0 = vec3(0.0); vec3 s1 = vec3(0.0); vec3 s2 = vec3(0.0); vec3 s3 = vec3(0.0);
+    for (int i = 0; i <= 2; i++) {
+      for (int j = 0; j <= 2; j++) {
+        vec2 o = vec2(float(i), float(j)) * 0.5 * r;
+        vec3 a = tex(uv + vec2(-o.x, -o.y)); m0 += a; s0 += a * a;
+        vec3 b = tex(uv + vec2(o.x, -o.y));  m1 += b; s1 += b * b;
+        vec3 d = tex(uv + vec2(-o.x, o.y));  m2 += d; s2 += d * d;
+        vec3 e = tex(uv + vec2(o.x, o.y));   m3 += e; s3 += e * e;
+      }
+    }
+    m0 /= 9.0; m1 /= 9.0; m2 /= 9.0; m3 /= 9.0;
+    float v0 = dot(abs(s0 / 9.0 - m0 * m0), vec3(1.0));
+    float v1 = dot(abs(s1 / 9.0 - m1 * m1), vec3(1.0));
+    float v2 = dot(abs(s2 / 9.0 - m2 * m2), vec3(1.0));
+    float v3 = dot(abs(s3 / 9.0 - m3 * m3), vec3(1.0));
+    c = m0; float best = v0;
+    if (v1 < best) { best = v1; c = m1; }
+    if (v2 < best) { best = v2; c = m2; }
+    if (v3 < best) { best = v3; c = m3; }
+  } else if (k < 48.5) {
+    // 48 PRISM: p0 = spread (uv), angle (turns)
+    float a = uP0.y * 6.2831853;
+    vec2 d = vec2(cos(a) / asp, sin(a)) * uP0.x;
+    vec3 acc = vec3(0.0);
+    acc += tex(uv - d * 2.0) * vec3(1.0, 0.0, 0.0);
+    acc += tex(uv - d) * vec3(1.0, 0.8, 0.0);
+    acc += tex(uv) * vec3(0.0, 1.0, 0.0) * 0.8;
+    acc += tex(uv + d) * vec3(0.0, 0.6, 1.0);
+    acc += tex(uv + d * 2.0) * vec3(0.7, 0.0, 1.0);
+    c = mix(c, acc * 0.9, 0.85);
+  } else if (k < 49.5) {
+    // 49 SLICE SHIFT: p0 = slices, max shift (uv), speed
+    float t = floor(uTime * uP0.z * 8.0);
+    float band = floor(uv.y * uP0.x);
+    float r = hash(vec2(band, t)) - 0.5;
+    uv2 = vec2(uv.x + r * uP0.y, uv.y);
+    resample = true;
+  } else if (k < 50.5) {
+    // 50 ECHO: p0 = offset xy (uv), zoom of the ghost
+    vec2 g = (uv - 0.5) / uP0.w + 0.5 + uP0.xy;
+    c = max(c * 0.8, tex(g) * 0.75);
+  } else {
+    // 51 DITHER: p0 = levels, cell size in pixels
+    vec2 cell = floor(uv * uRes / uP0.y);
+    float b = mod(cell.x + 2.0 * cell.y, 4.0);
+    float th = (b * 0.25 + hash(cell) * 0.2) - 0.35;
+    c = floor(c * uP0.x + th + 0.5) / uP0.x;
   }
 
   if (resample) c = tex(uv2);

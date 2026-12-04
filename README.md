@@ -30,8 +30,8 @@ app/src/main/java/com/djvdoedit/
 ## Effects
 
 All effects run in one GLSL ES 1.00 shader (`assets/shaders/effects_es2.glsl`) driven by `render/effects/ShaderEffect.kt`
-(a Media3 `GlEffect`). `render/effects/EffectCatalog.kt` generates the preset list deterministically; preset ids
-(`k<algorithm>_<n>`) are stored in projects, so new presets must only be appended at the end of the generator.
+(a Media3 `GlEffect`). `render/effects/EffectCatalog.kt` lists the effects; ids
+(e.g. `motion_blur`) are stored in projects, so never rename or remove one. Thumbnails in `assets/fxthumbs` are the same sample picture rendered with the same shader.
 
 ## Roadmap
 
@@ -41,4 +41,4 @@ All effects run in one GLSL ES 1.00 shader (`assets/shaders/effects_es2.glsl`) d
 - [ ] Phase 2 — transitions: crossfade / slide transitions
 - [ ] Phase 3 — text overlays, stickers, colour filters / LUT
 - [x] Phase 4 — audio tracks, volume mixing, fades, mute original
-- [x] Phase 5 — effect system: ~1650 presets (10 categories) built from 44 GLSL algorithms, up to 6 stacked effects per layer, per-effect intensity, search, `fx N` badge on the timeline. Effects are baked into the green cached preview and the export; the live (not yet rendered) fallback view shows the clip without effects.
+- [x] Phase 5 — effect system: 110+ named effects with thumbnails (9 categories) on 52 GLSL algorithms, up to 6 stacked effects per layer, per-effect intensity, search, `fx N` badge on the timeline. Effects are baked into the green cached preview and the export; the live (not yet rendered) fallback view shows the clip without effects.
