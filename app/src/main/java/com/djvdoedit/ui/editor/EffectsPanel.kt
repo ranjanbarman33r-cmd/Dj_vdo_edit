@@ -1,6 +1,9 @@
 package com.djvdoedit.ui.editor
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -33,6 +36,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -56,6 +60,7 @@ import com.djvdoedit.domain.model.Layer
 import com.djvdoedit.render.effects.EffectCatalog
 import com.djvdoedit.render.effects.EffectCategory
 import com.djvdoedit.render.effects.EffectDef
+import com.djvdoedit.render.effects.EffectThumbRenderer
 import com.djvdoedit.ui.theme.EditorPalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -70,6 +75,7 @@ import kotlinx.coroutines.withContext
 @Composable
 fun EffectsPanel(
     layer: Layer,
+    frameMs: Long,
     activeId: String?,
     onActiveChange: (String?) -> Unit,
     onApply: (effectId: String) -> Unit,
@@ -81,6 +87,16 @@ fun EffectsPanel(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // Thumbnails show the clip's own frame at the playhead, with each effect applied by the GPU.
+    val context = LocalContext.current
+    val renderer = remember { EffectThumbRenderer(context.applicationContext) }
+    DisposableEffect(renderer) { onDispose { renderer.release() } }
+    val frameUri = layer.clip.uri
+    val frame by produceState<Bitmap?>(null, frameUri, frameMs) {
+        value = withContext(Dispatchers.IO) { loadFrame(context, frameUri, frameMs) }
+    }
+    val frameKey = "$frameUri@$frameMs"
+
     var category by remember { mutableStateOf<EffectCategory?>(null) }
     var query by remember { mutableStateOf("") }
     val shown = remember(category, query) {
@@ -236,7 +252,7 @@ fun EffectsPanel(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             items(shown, key = { it.id }) { def ->
-                EffectTile(def, applied = def.id in appliedIds, onClick = { onApply(def.id) })
+                EffectTile(def, frame, frameKey, renderer, applied = def.id in appliedIds, onClick = { onApply(def.id) })
             }
         }
         if (shown.isEmpty()) {
@@ -265,9 +281,24 @@ private fun CategoryLabel(text: String, selected: Boolean, onClick: () -> Unit) 
 }
 
 @Composable
-private fun EffectTile(def: EffectDef, applied: Boolean, onClick: () -> Unit) {
+private fun EffectTile(
+    def: EffectDef,
+    frame: Bitmap?,
+    frameKey: String,
+    renderer: EffectThumbRenderer,
+    applied: Boolean,
+    onClick: () -> Unit,
+) {
     val context = LocalContext.current
-    val thumb by produceState<ImageBitmap?>(ThumbCache.get(def.id), def.id) {
+    val key = "$frameKey|${def.id}"
+    // The real thing: this clip's frame with the effect applied (rendered once, then cached).
+    val live by produceState<ImageBitmap?>(ThumbCache.get(key), frame, key) {
+        if (value == null && frame != null) {
+            value = renderer.render(frame, frameKey, def)?.asImageBitmap()?.also { ThumbCache.put(key, it) }
+        }
+    }
+    // Until then (or if GL is unavailable): the bundled sample thumbnail.
+    val sample by produceState<ImageBitmap?>(ThumbCache.get(def.id), def.id) {
         if (value == null) {
             value = withContext(Dispatchers.IO) {
                 runCatching {
@@ -276,6 +307,7 @@ private fun EffectTile(def: EffectDef, applied: Boolean, onClick: () -> Unit) {
             }?.also { ThumbCache.put(def.id, it) }
         }
     }
+    val thumb = live ?: sample
     val shape = RoundedCornerShape(6.dp)
     Column(Modifier.fillMaxWidth().clickable(onClick = onClick)) {
         Box(
@@ -297,5 +329,22 @@ private fun EffectTile(def: EffectDef, applied: Boolean, onClick: () -> Unit) {
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 3.dp),
         )
+    }
+}
+
+/** The video frame at [ms] of the source, centre-cropped to 3:2 and scaled for thumbnails. */
+private fun loadFrame(context: android.content.Context, uri: String, ms: Long): Bitmap? {
+    val retriever = MediaMetadataRetriever()
+    return try {
+        retriever.setDataSource(context, Uri.parse(uri))
+        val raw = retriever.getFrameAtTime(ms * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) ?: return null
+        val targetH = (raw.width / 1.5f).toInt().coerceAtMost(raw.height)
+        val targetW = (targetH * 1.5f).toInt().coerceAtMost(raw.width)
+        val cropped = Bitmap.createBitmap(raw, (raw.width - targetW) / 2, (raw.height - targetH) / 2, targetW, targetH)
+        Bitmap.createScaledBitmap(cropped, EffectThumbRenderer.W * 2, EffectThumbRenderer.H * 2, true)
+    } catch (e: Exception) {
+        null
+    } finally {
+        runCatching { retriever.release() }
     }
 }

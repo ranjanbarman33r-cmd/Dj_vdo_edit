@@ -145,6 +145,9 @@ fun EditorScreen(
 
     LaunchedEffect(audio) { engine.setAudio(audio) }
 
+    // A chunk that finishes rendering while paused is shown right away (no need to scroll the playhead).
+    LaunchedEffect(cache.version) { engine.refresh() }
+
     // Background audio comes from the system file picker (audio files, or the sound of a video).
     val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -228,7 +231,13 @@ fun EditorScreen(
         animationSpec = androidx.compose.animation.core.tween(180),
         label = "timelineHeight",
     )
-    val effectsHeight = (screenHeightDp * 0.40f).coerceIn(250f, 360f).dp
+    // Source time of the frame the effect thumbnails use: where the playhead is when the store opens or playback stops.
+    val effectFrameMs = remember(effectsVisible, selected?.id, engine.isPlaying) {
+        selected?.let { l ->
+            l.sourcePositionAt(engine.positionMs.coerceIn(l.startMs, (l.endMs - 1).coerceAtLeast(l.startMs)))
+        } ?: 0L
+    }
+    val effectsHeight = (screenHeightDp * 0.42f).coerceIn(260f, 380f).dp
 
     Column(
         Modifier
@@ -268,7 +277,8 @@ fun EditorScreen(
                 )
 
                 if (!fullscreen) {
-                    LayerTimeline(
+                    // While the effect store is open the timeline is hidden: more room to judge the preview.
+                    if (!effectsVisible) LayerTimeline(
                         layers = layers,
                         selectedId = state.selectedLayerId,
                         audio = audio,
@@ -292,6 +302,7 @@ fun EditorScreen(
                     if (effectsVisible && selected != null) {
                         EffectsPanel(
                             layer = selected,
+                            frameMs = effectFrameMs,
                             activeId = activeEffectId,
                             onActiveChange = { activeEffectId = it },
                             onApply = { effectId ->
