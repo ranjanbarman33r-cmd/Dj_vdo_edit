@@ -42,7 +42,12 @@ object ProjectJson {
     private fun effectsToJson(effects: List<EffectInstance>): JSONArray {
         val arr = JSONArray()
         effects.forEach { e ->
-            arr.put(JSONObject().put("id", e.id).put("effectId", e.effectId).put("intensity", e.intensity.toDouble()))
+            arr.put(JSONObject().put("id", e.id).put("effectId", e.effectId).put("intensity", e.intensity.toDouble())
+                    .put("speed", e.speed.toDouble())
+                    .put("startMs", e.startMs)
+                    .put("endMs", e.endMs)
+                    .also { o -> e.params?.let { p -> o.put("params", JSONArray().also { a -> p.forEach { v -> a.put(v.toDouble()) } }) } },
+            )
         }
         return arr
     }
@@ -54,6 +59,10 @@ object ProjectJson {
                 id = o.getString("id"),
                 effectId = o.getString("effectId"),
                 intensity = o.optDouble("intensity", 1.0).toFloat(),
+                speed = o.optDouble("speed", 1.0).toFloat(),
+                startMs = o.optLong("startMs", 0L),
+                endMs = o.optLong("endMs", 0L),
+                params = o.optJSONArray("params")?.let { a -> List(a.length()) { k -> a.getDouble(k).toFloat() } },
             )
         }
 

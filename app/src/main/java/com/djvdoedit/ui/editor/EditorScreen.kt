@@ -238,7 +238,7 @@ fun EditorScreen(
             l.sourcePositionAt(engine.positionMs.coerceIn(l.startMs, (l.endMs - 1).coerceAtLeast(l.startMs)))
         } ?: 0L
     }
-    val effectsHeight = (screenHeightDp * 0.42f).coerceIn(260f, 380f).dp
+    val effectsHeight = (screenHeightDp * 0.56f).coerceIn(320f, 520f).dp
 
     Column(
         Modifier
@@ -302,6 +302,7 @@ fun EditorScreen(
                     }
                     if (effectsVisible && selected != null) {
                         EffectsPanel(
+                            layers = layers,
                             layer = selected,
                             frameMs = effectFrameMs,
                             rendering = cache.state(cache.chunkAt(engine.positionMs)).let {
@@ -309,6 +310,13 @@ fun EditorScreen(
                             },
                             activeId = activeEffectId,
                             onActiveChange = { activeEffectId = it },
+                            onSelectLayer = { id ->
+                                vm.select(id)
+                                // Bring the playhead onto the layer so its effects are visible in the preview.
+                                layers.firstOrNull { it.id == id }?.let { l ->
+                                    if (!l.isActiveAt(engine.positionMs)) engine.seekTo(l.startMs)
+                                }
+                            },
                             onApply = { effectId ->
                                 val current = selected.effects.firstOrNull { it.id == activeEffectId }
                                 if (current != null) vm.replaceEffectOfSelected(current.id, effectId)
@@ -316,10 +324,10 @@ fun EditorScreen(
                             },
                             onRemove = vm::removeEffectFromSelected,
                             onClear = vm::clearEffectsOfSelected,
-                            // Dragging the intensity changes the chunk hashes every tick: hold rendering until release.
-                            onIntensityBegin = actions.onBeginGesture,
-                            onIntensity = { instanceId, value -> vm.liveEffectIntensity(selected.id, instanceId, value) },
-                            onIntensityEnd = actions.onEndGesture,
+                            // Dragging a control changes the chunk hashes every tick: hold rendering until release.
+                            onEditBegin = actions.onBeginGesture,
+                            onEdit = vm::editEffect,
+                            onEditEnd = actions.onEndGesture,
                             onClose = { effectsOpen = false },
                             modifier = Modifier.height(effectsHeight),
                         )

@@ -9,6 +9,7 @@ import androidx.media3.common.util.Size
 import androidx.media3.effect.BaseGlShaderProgram
 import androidx.media3.effect.GlEffect
 import androidx.media3.effect.GlShaderProgram
+import com.djvdoedit.domain.model.EffectInstance
 
 /**
  * One effect preset as a Media3 video effect. It is applied by Transformer both for the cached preview
@@ -19,17 +20,33 @@ import androidx.media3.effect.GlShaderProgram
  */
 class ShaderEffect(
     private val def: EffectDef,
+    private val params: FloatArray,
     private val intensity: Float,
+    private val speed: Float,
+    private val startMs: Long,
+    private val endMs: Long,
     private val timeOffsetMs: Long,
 ) : GlEffect {
     override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram =
-        EffectShaderProgram(context, def, intensity.coerceIn(0f, 1f), timeOffsetMs * 1000L, useHdr)
+        EffectShaderProgram(context, def, params, intensity.coerceIn(0f, 1f), speed, startMs, endMs, timeOffsetMs * 1000L, useHdr)
+}
+
+/** The shader effect for one applied effect (with all its customised controls), or null if it does nothing. */
+fun shaderEffectFor(instance: EffectInstance, timeOffsetMs: Long): ShaderEffect? {
+    val def = EffectCatalog.find(instance.effectId) ?: return null
+    if (instance.intensity <= 0.001f) return null
+    val params = FloatArray(16) { k -> instance.params?.getOrNull(k) ?: def.params[k] }
+    return ShaderEffect(def, params, instance.intensity, instance.speed, instance.startMs, instance.endMs, timeOffsetMs)
 }
 
 private class EffectShaderProgram(
     context: Context,
     private val def: EffectDef,
+    private val params: FloatArray,
     private val intensity: Float,
+    private val speed: Float,
+    private val startMs: Long,
+    private val endMs: Long,
     private val timeOffsetUs: Long,
     useHdr: Boolean,
 ) : BaseGlShaderProgram(useHdr, 1) {
@@ -69,10 +86,13 @@ private class EffectShaderProgram(
             glProgram.use()
             glProgram.setSamplerTexIdUniform("uTexSampler", inputTexId, /* texUnitIndex= */ 0)
             glProgram.setFloatUniform("uKind", def.kind.toFloat())
-            glProgram.setFloatUniform("uAmt", intensity)
-            glProgram.setFloatUniform("uTime", (presentationTimeUs + timeOffsetUs) / 1_000_000f)
+            // Time into the layer on the timeline: gates the effect to its start..end range.
+            val layerMs = (presentationTimeUs + timeOffsetUs) / 1000L
+            val active = layerMs >= startMs && (endMs <= 0L || layerMs <= endMs)
+            glProgram.setFloatUniform("uAmt", if (active) intensity else 0f)
+            glProgram.setFloatUniform("uTime", (presentationTimeUs + timeOffsetUs) / 1_000_000f * speed)
             glProgram.setFloatsUniform("uRes", resolution)
-            glProgram.setFloatsUniform("uP", def.params)
+            glProgram.setFloatsUniform("uP", params)
             glProgram.bindAttributesAndUniforms()
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, /* first= */ 0, /* count= */ 4)
         } catch (e: GlUtil.GlException) {

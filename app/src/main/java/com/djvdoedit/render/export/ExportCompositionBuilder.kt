@@ -16,8 +16,7 @@ import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.Effects
 import com.djvdoedit.domain.model.Layer
 import com.djvdoedit.domain.model.Timeline
-import com.djvdoedit.render.effects.EffectCatalog
-import com.djvdoedit.render.effects.ShaderEffect
+import com.djvdoedit.render.effects.shaderEffectFor
 import java.io.File
 
 /**
@@ -135,8 +134,7 @@ object ExportCompositionBuilder {
         if (fitBeforeEffects && fit != null && layer.effects.isNotEmpty()) video += fit
         if (withEffects) {
             layer.effects.forEach { instance ->
-                val def = EffectCatalog.find(instance.effectId) ?: return@forEach
-                if (instance.intensity > 0.001f) video += ShaderEffect(def, instance.intensity, effectOffsetMs)
+                shaderEffectFor(instance, effectOffsetMs)?.let { video += it }
             }
         }
         if (fit != null && !(fitBeforeEffects && layer.effects.isNotEmpty())) video += fit

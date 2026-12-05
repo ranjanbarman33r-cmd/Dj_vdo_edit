@@ -249,7 +249,11 @@ class RenderCache(private val context: Context, private val scope: CoroutineScop
             for (e in layer.effects) {
                 val def = EffectCatalog.find(e.effectId) ?: continue
                 sb.append('~').append(def.id).append(':').append((e.intensity * 100f).roundToInt())
-                if (def.animated) animated = true
+                    .append('s').append((e.speed * 100f).roundToInt())
+                    .append('r').append(e.startMs).append('-').append(e.endMs)
+                e.params?.let { p -> sb.append('p').append(p.joinToString(",") { v -> (v * 1000f).roundToInt().toString() }) }
+                // Time-dependent output: animated effects, and effects limited to a time range.
+                if (def.animated || e.startMs > 0L || e.endMs > 0L) animated = true
             }
             if (animated) sb.append('@').append(a - layer.startMs)
         }

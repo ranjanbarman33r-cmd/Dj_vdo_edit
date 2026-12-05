@@ -137,6 +137,16 @@ object EditOperations {
     fun removeEffect(timeline: Timeline, layerId: String, instanceId: String): Timeline =
         update(timeline, layerId) { l -> l.copy(effects = l.effects.filterNot { it.id == instanceId }) }
 
+    /** Changes one effect of a layer (any of its controls). */
+    fun updateEffect(
+        timeline: Timeline,
+        layerId: String,
+        instanceId: String,
+        change: (EffectInstance) -> EffectInstance,
+    ): Timeline = update(timeline, layerId) { l ->
+        l.copy(effects = l.effects.map { if (it.id == instanceId) change(it) else it })
+    }
+
     fun clearEffects(timeline: Timeline, layerId: String): Timeline =
         update(timeline, layerId) { it.copy(effects = emptyList()) }
 

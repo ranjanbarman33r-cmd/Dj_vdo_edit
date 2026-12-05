@@ -139,6 +139,21 @@ class EditorViewModel(
         applyLive(EditOperations.trimAudioEndTo(base, id, edgeMs))
     }
 
+    /**
+     * Changes any control of an effect. Inside beginGesture()/endGesture() (slider drags) it is a live edit and the
+     * whole drag is one undo step; otherwise (taps) it is its own undo step.
+     */
+    fun editEffect(instanceId: String, change: (com.djvdoedit.domain.model.EffectInstance) -> com.djvdoedit.domain.model.EffectInstance) {
+        val layerId = _state.value.selectedLayerId ?: return
+        val base = gestureBase
+        if (base != null) {
+            applyLive(EditOperations.updateEffect(base, layerId, instanceId, change))
+        } else {
+            val tl = timeline ?: return
+            commit(EditOperations.updateEffect(tl, layerId, instanceId, change))
+        }
+    }
+
     /** Slider drags: wrap in beginGesture()/endGesture() so a whole drag is one undo step. */
     fun liveAudioVolume(id: String, volume: Float) {
         val base = gestureBase ?: return

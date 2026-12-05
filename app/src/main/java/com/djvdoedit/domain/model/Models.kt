@@ -69,6 +69,13 @@ data class EffectInstance(
     val effectId: String,
     /** 0..1 */
     val intensity: Float = 1f,
+    /** The effect's 16 shader parameters; null = the effect's defaults. */
+    val params: List<Float>? = null,
+    /** Playback speed of animated effects (1 = normal). */
+    val speed: Float = 1f,
+    /** The effect is only active between these times of the layer on the timeline; [endMs] 0 = until the layer ends. */
+    val startMs: Long = 0L,
+    val endMs: Long = 0L,
 )
 
 /** A clip placed on the timeline. One video = one layer; [startMs] is where it begins on the project timeline. */
