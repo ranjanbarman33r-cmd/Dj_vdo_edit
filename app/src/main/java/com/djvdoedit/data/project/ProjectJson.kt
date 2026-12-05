@@ -104,7 +104,7 @@ object ProjectJson {
             .put("name", p.name)
             .put("createdAt", p.createdAt)
             .put("updatedAt", p.updatedAt)
-            .put("canvas", p.canvas.name)
+            .put("canvas", p.canvas.id)
             .put("markers", markers)
             .put("layers", layers)
             .put("audio", audio)
@@ -152,8 +152,7 @@ object ProjectJson {
         }
         val markerArr = o.optJSONArray("markers")
         val markers = if (markerArr == null) emptyList() else List(markerArr.length()) { markerArr.getLong(it) }
-        val canvas = runCatching { CanvasAspect.valueOf(o.optString("canvas")) }
-            .getOrDefault(CanvasAspect.LANDSCAPE_16_9)
+        val canvas = CanvasAspect.fromId(o.optString("canvas")) ?: CanvasAspect.LANDSCAPE_16_9
         return Project(
             id = o.getString("id"),
             name = o.optString("name", "Untitled"),

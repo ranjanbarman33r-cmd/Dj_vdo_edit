@@ -397,6 +397,11 @@ fun EditorScreen(
                         current = project.canvas,
                         onRename = vm::rename,
                         onPick = vm::setCanvas,
+                        onPickOriginal = {
+                            val source = selected ?: layers.firstOrNull()
+                            if (source != null) vm.setCanvasToVideo(source.clip.uri)
+                        },
+                        sourceLabel = if (selected != null) "Match selected video" else "Match first video",
                         onDismiss = { settingsOpen = false },
                     )
                 }
@@ -511,7 +516,7 @@ private fun LayerSurface(layer: Layer, engine: LayerPreviewEngine) {
             // Pre-warmed (not yet started) layers stay attached but practically invisible; a fully hidden
             // TextureView would stop consuming frames and stall its decoder.
             modifier = (if (aspect != null && aspect > 0f) Modifier.aspectRatio(aspect) else Modifier.fillMaxSize())
-                .alpha(if (active) 1f else 0.01f),
+                .alpha(if (active && aspect != null) 1f else 0.01f),
             onRelease = { engine.detachView(layer.id, it) },
         )
     }
@@ -868,6 +873,8 @@ private fun ProjectDialog(
     current: CanvasAspect,
     onRename: (String) -> Unit,
     onPick: (CanvasAspect) -> Unit,
+    onPickOriginal: () -> Unit,
+    sourceLabel: String,
     onDismiss: () -> Unit,
 ) {
     var text by remember { mutableStateOf(name) }
@@ -891,6 +898,17 @@ private fun ProjectDialog(
                     style = MaterialTheme.typography.titleSmall,
                     modifier = Modifier.padding(top = 14.dp, bottom = 4.dp),
                 )
+                Row(
+                    Modifier.fillMaxWidth().clickable(onClick = onPickOriginal).padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(selected = CanvasAspect.entries.none { it == current }, onClick = null)
+                    Text(
+                        if (CanvasAspect.entries.none { it == current }) "$sourceLabel (${current.label})" else sourceLabel,
+                        modifier = Modifier.padding(start = 12.dp),
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                }
                 CanvasAspect.entries.forEach { option ->
                     Row(
                         Modifier.fillMaxWidth().clickable { onPick(option) }.padding(vertical = 4.dp),

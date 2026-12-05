@@ -49,7 +49,7 @@ object ExportCompositionBuilder {
 
         val sequences = ArrayList<EditedMediaItemSequence>()
         if (!preserveTime) {
-            sequences += EditedMediaItemSequence.Builder(byStart.map { clipItem(it, null) }).build()
+            sequences += EditedMediaItemSequence.Builder(byStart.map { clipItem(it, fit) }).build()
         } else {
             val spacer = transparentSpacer(context, size)
             // `layers` is bottom -> top, which becomes the sequence order.

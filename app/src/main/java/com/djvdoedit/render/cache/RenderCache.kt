@@ -233,7 +233,7 @@ class RenderCache(private val context: Context, private val scope: CoroutineScop
 
     private fun hashOf(touching: List<Layer>, w0: Long, w1: Long, side: Int): String {
         val sb = StringBuilder()
-        sb.append(canvas.name).append('|').append(side).append('|').append(w0).append('|').append(HASH_VERSION)
+        sb.append(canvas.id).append('|').append(side).append('|').append(w0).append('|').append(HASH_VERSION)
         for (layer in touching) { // already bottom -> top
             val c = layer.clip
             // Only the slice that falls inside the chunk matters, so moving a layer elsewhere
@@ -469,7 +469,7 @@ class RenderCache(private val context: Context, private val scope: CoroutineScop
     companion object {
         const val CHUNK_MS = 2000L
         private const val TAG = "RenderCache"
-        private const val HASH_VERSION = 3
+        private const val HASH_VERSION = 4
         private const val MIN_SLICE_MS = 60L
         private const val START_DELAY_MS = 250L
         private const val RENDER_TIMEOUT_MS = 90_000L

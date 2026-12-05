@@ -7,6 +7,7 @@ import com.djvdoedit.data.project.ProjectJson
 import com.djvdoedit.domain.EditOperations
 import com.djvdoedit.domain.model.AudioClip
 import com.djvdoedit.domain.model.CanvasAspect
+import com.djvdoedit.render.export.ExportSpec
 import com.djvdoedit.domain.model.Clip
 import com.djvdoedit.domain.model.Project
 import com.djvdoedit.domain.model.Timeline
@@ -157,8 +158,18 @@ class EditorViewModel(
         if (_state.value.project == null) pendingClips += clips to atMs else addClips(clips, atMs)
     }
 
+    /** Gives the canvas exactly the shape of the video at [uri]. */
+    fun setCanvasToVideo(uri: String) {
+        viewModelScope.launch {
+            val size = withContext(Dispatchers.IO) { ExportSpec.displaySize(container.context, uri) } ?: return@launch
+            setCanvas(CanvasAspect.original(size.first, size.second))
+        }
+    }
+
     private fun addClips(clips: List<Clip>, atMs: Long) {
         val tl = timeline ?: return
+        // The first video put on an empty timeline decides the canvas shape.
+        if (tl.layers.isEmpty() && clips.isNotEmpty()) setCanvasToVideo(clips.first().uri)
         val result = EditOperations.addClips(tl, clips, atMs)
         commit(result, selected = result.layers.lastOrNull()?.id)
         // Warm the thumbnail cache for the first tiles of each new layer.

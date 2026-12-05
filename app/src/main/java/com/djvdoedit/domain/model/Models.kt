@@ -2,14 +2,44 @@ package com.djvdoedit.domain.model
 
 import java.util.UUID
 
-/** Shape of the project canvas (what the preview shows and what the export renders). */
-enum class CanvasAspect(val label: String, val w: Int, val h: Int) {
-    LANDSCAPE_16_9("16:9 Landscape", 16, 9),
-    PORTRAIT_9_16("9:16 Portrait", 9, 16),
-    SQUARE_1_1("1:1 Square", 1, 1),
-    PORTRAIT_4_5("4:5 Portrait", 4, 5);
-
+/**
+ * Shape of the project canvas (what the preview shows and what the export renders).
+ * [id] is what is saved in the project file; the preset ids are the old enum names.
+ */
+data class CanvasAspect(val id: String, val label: String, val w: Int, val h: Int) {
     val ratio: Float get() = w.toFloat() / h
+
+    companion object {
+        val LANDSCAPE_16_9 = CanvasAspect("LANDSCAPE_16_9", "16:9 Landscape", 16, 9)
+        val PORTRAIT_9_16 = CanvasAspect("PORTRAIT_9_16", "9:16 Portrait", 9, 16)
+        val SQUARE_1_1 = CanvasAspect("SQUARE_1_1", "1:1 Square", 1, 1)
+        val PORTRAIT_4_5 = CanvasAspect("PORTRAIT_4_5", "4:5 Portrait", 4, 5)
+        val LANDSCAPE_4_3 = CanvasAspect("LANDSCAPE_4_3", "4:3 Landscape", 4, 3)
+        val PORTRAIT_3_4 = CanvasAspect("PORTRAIT_3_4", "3:4 Portrait", 3, 4)
+        val CINEMA_21_9 = CanvasAspect("CINEMA_21_9", "21:9 Cinema", 21, 9)
+
+        val entries: List<CanvasAspect> = listOf(
+            LANDSCAPE_16_9, PORTRAIT_9_16, SQUARE_1_1, PORTRAIT_4_5, LANDSCAPE_4_3, PORTRAIT_3_4, CINEMA_21_9,
+        )
+
+        /** A canvas with exactly the shape of a video of [width] x [height] (as displayed). */
+        fun original(width: Int, height: Int): CanvasAspect {
+            var a = width.coerceAtLeast(1)
+            var b = height.coerceAtLeast(1)
+            while (b != 0) { val t = a % b; a = b; b = t }
+            val w = width.coerceAtLeast(1) / a
+            val h = height.coerceAtLeast(1) / a
+            entries.firstOrNull { it.w == w && it.h == h }?.let { return it }
+            return CanvasAspect("ORIGINAL_${w}x$h", "Original ${w}:$h", w, h)
+        }
+
+        fun fromId(id: String?): CanvasAspect? {
+            if (id == null) return null
+            entries.firstOrNull { it.id == id }?.let { return it }
+            val m = Regex("ORIGINAL_(\\d+)x(\\d+)").matchEntire(id) ?: return null
+            return original(m.groupValues[1].toInt(), m.groupValues[2].toInt())
+        }
+    }
 }
 
 /**

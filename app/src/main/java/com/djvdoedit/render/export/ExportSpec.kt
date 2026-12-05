@@ -41,5 +41,21 @@ object ExportSpec {
         }
     }
 
+    /** Displayed size of the video (rotation applied), or null if it cannot be read. */
+    fun displaySize(context: Context, uri: String): Pair<Int, Int>? {
+        val r = MediaMetadataRetriever()
+        return try {
+            r.setDataSource(context, Uri.parse(uri))
+            val w = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: return null
+            val h = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: return null
+            val rot = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            if (rot == 90 || rot == 270) h to w else w to h
+        } catch (e: Exception) {
+            null
+        } finally {
+            runCatching { r.release() }
+        }
+    }
+
     private fun Int.even() = this and 1.inv()
 }
