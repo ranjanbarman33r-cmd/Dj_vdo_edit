@@ -459,19 +459,20 @@ private fun PreviewArea(layers: List<Layer>, canvas: CanvasAspect, engine: Layer
                 .clipToBounds()
                 .background(Color.Black),
         ) {
-            if (engine.cachedMode) {
-                // Pre-rendered chunks: one surface, already composited, effects and speed baked in.
+            // Live surfaces stay composed while they still hold the picture (hand-off in progress).
+            for (layer in layers) {
+                if (layer.visible && layer.id in engine.slotIds) {
+                    key(layer.id) { LayerSurface(layer, engine) }
+                }
+            }
+            if (engine.cachedMode || engine.cachedShown) {
+                // Pre-rendered chunks: one surface, already composited, effects and speed baked in. It sits on
+                // top and fades in only once it has a frame; a hidden TextureView must still get frames.
                 AndroidView(
                     factory = { ctx -> TextureView(ctx).also { engine.attachCachedView(it) } },
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().alpha(if (engine.cachedShown) 1f else 0.01f),
                     onRelease = { engine.detachCachedView(it) },
                 )
-            } else {
-                for (layer in layers) {
-                    if (layer.visible && layer.id in engine.slotIds) {
-                        key(layer.id) { LayerSurface(layer, engine) }
-                    }
-                }
             }
         }
         if (layers.isEmpty()) {

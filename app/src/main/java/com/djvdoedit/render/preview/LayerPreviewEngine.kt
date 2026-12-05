@@ -2,6 +2,8 @@ package com.djvdoedit.render.preview
 
 import android.content.Context
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.view.Choreographer
 import android.view.TextureView
@@ -42,6 +44,9 @@ class LayerPreviewEngine(private val context: Context, private val cache: Render
         var uri: String? = null
         var needsSeek = true
         var lastSeekAt = 0L
+
+        /** The first frame of this player has been drawn (the live view is ready to take over). */
+        var rendered = false
     }
 
     private class AudioSlot(val clipId: String, val player: ExoPlayer) {
@@ -80,6 +85,28 @@ class LayerPreviewEngine(private val context: Context, private val cache: Render
     private var holdStart = 0L
 
     /** True while the preview comes from pre-rendered chunks (one surface) instead of live layer players. */
+    /**
+     * Whether the cached-chunk surface is on screen. Switching between the live surfaces and the cached one
+     * is a hand-off: the old picture stays until the new source has drawn its first frame, so the preview
+     * never goes black while content is swapped.
+     */
+    var cachedShown by mutableStateOf(false)
+        private set
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val handoffTimeout = Runnable {
+        if (pendingToCached) finishToCached()
+        if (pendingToLive) finishToLive()
+    }
+    private var pendingToCached = false
+    private var pendingToLive = false
+
+    /** An effects-only edit while paused: keep showing the old rendered picture until the new chunk is ready. */
+    private var holdStale = false
+
+    /** The chunk files changed: the cached playlist must be rebuilt before it is used again. */
+    private var playlistStale = false
+
     var cachedMode by mutableStateOf(false)
         private set
 
@@ -117,10 +144,13 @@ class LayerPreviewEngine(private val context: Context, private val cache: Render
     }
 
     fun setLayers(newLayers: List<Layer>) {
+        val effectsOnly = !isPlaying && cachedMode &&
+            layers.map { it.copy(effects = emptyList()) } == newLayers.map { it.copy(effects = emptyList()) }
+        holdStale = effectsOnly
         layers = newLayers
         totalMs = newLayers.maxOfOrNull { it.endMs } ?: 0L
         if (positionMs > totalMs) positionMs = totalMs
-        cachedCount = 0 // chunk files may have changed: rebuild the playlist on next use
+        playlistStale = true // chunk files may have changed: rebuild the playlist on next use
         lastChunk = -1
         reconcile(forceSeek = true)
     }
@@ -198,6 +228,7 @@ class LayerPreviewEngine(private val context: Context, private val cache: Render
     }
 
     fun release() {
+        handler.removeCallbacks(handoffTimeout)
         pause()
         audioSlots.values.forEach { it.player.release() }
         audioSlots.clear()
@@ -399,9 +430,14 @@ class LayerPreviewEngine(private val context: Context, private val cache: Render
                         return
                     }
                 }
-                ChunkState.PENDING, ChunkState.RENDERING -> if (isPlaying) {
-                    startWaiting()
-                    return
+                ChunkState.PENDING, ChunkState.RENDERING -> {
+                    if (isPlaying) {
+                        startWaiting()
+                        return
+                    }
+                    // Effects edited while paused: the old rendered picture stays up (no black, no flash to the
+                    // plain clip) until the re-rendered chunk replaces it.
+                    if (cachedMode && holdStale) return
                 }
                 ChunkState.EMPTY -> suppressLive = true // nothing on screen here: no decoders needed
                 ChunkState.FAILED, ChunkState.LIVE -> Unit // nothing to render (or it failed): decode the clip live
@@ -430,20 +466,25 @@ class LayerPreviewEngine(private val context: Context, private val cache: Render
             configure(slot, layer, pos, forceSeek)
         }
         if (changed) slotIds = slots.keys.toSet()
+        checkLiveHandoff()
     }
 
     private fun enterOrSyncCached(pos: Long, idx: Int, forceSeek: Boolean) {
         val cache = cache ?: return
         if (!cachedMode) {
-            // Free the live decoders: the cached player is all that is needed now.
-            slots.values.forEach { it.player.release() }
-            slots.clear()
-            slotIds = emptySet()
+            // Live -> cached hand-off: the live surfaces stay on screen (paused) until the cached player has
+            // drawn its first frame, then they are released.
             cachedMode = true
+            pendingToLive = false
+            slots.values.forEach { it.player.playWhenReady = false }
+            if (!cachedShown) {
+                pendingToCached = true
+                scheduleHandoffTimeout()
+            }
         }
         val player = cachedPlayer ?: createCachedPlayer().also { cachedPlayer = it }
         val offset = (pos - idx * RenderCache.CHUNK_MS).coerceIn(0L, RenderCache.CHUNK_MS - 1)
-        val inRange = cachedCount > 0 && idx >= cachedFirst && idx < cachedFirst + cachedCount
+        val inRange = !playlistStale && cachedCount > 0 && idx >= cachedFirst && idx < cachedFirst + cachedCount
         var rebuilt = false
         if (!inRange) {
             val items = ArrayList<MediaItem>()
@@ -459,6 +500,8 @@ class LayerPreviewEngine(private val context: Context, private val cache: Render
             cachedFirst = idx
             cachedCount = items.size
             rebuilt = true
+            playlistStale = false
+            holdStale = false
         } else if (forceSeek) {
             player.seekTo(idx - cachedFirst, offset)
         }
@@ -469,17 +512,52 @@ class LayerPreviewEngine(private val context: Context, private val cache: Render
             cachedCount++
         }
         if (player.playWhenReady != isPlaying) player.playWhenReady = isPlaying
-        @Suppress("UNUSED_VARIABLE") val unused = rebuilt
+        // Nothing new will be drawn (same playlist, already on screen): complete the hand-off right away.
+        if (pendingToCached && (!rebuilt && cachedShown)) finishToCached()
     }
 
     private fun leaveCached() {
-        cachedPlayer?.let {
-            it.playWhenReady = false
-            it.clearMediaItems()
-        }
-        cachedCount = 0
+        cachedPlayer?.playWhenReady = false
         cachedMode = false
+        holdStale = false
+        pendingToCached = false
+        if (cachedShown) {
+            // Cached -> live hand-off: the cached picture stays up until the live players show their frames.
+            pendingToLive = true
+            scheduleHandoffTimeout()
+        } else {
+            cachedPlayer?.clearMediaItems()
+            cachedCount = 0
+        }
         rebaseClock()
+    }
+
+    private fun scheduleHandoffTimeout() {
+        handler.removeCallbacks(handoffTimeout)
+        handler.postDelayed(handoffTimeout, HANDOFF_TIMEOUT_MS)
+    }
+
+    private fun finishToCached() {
+        pendingToCached = false
+        cachedShown = true
+        slots.values.forEach { it.player.release() }
+        slots.clear()
+        slotIds = emptySet()
+        if (!pendingToLive) handler.removeCallbacks(handoffTimeout)
+    }
+
+    private fun finishToLive() {
+        pendingToLive = false
+        cachedShown = false
+        cachedPlayer?.clearMediaItems()
+        cachedCount = 0
+        if (!pendingToCached) handler.removeCallbacks(handoffTimeout)
+    }
+
+    private fun checkLiveHandoff() {
+        if (!pendingToLive || cachedMode) return
+        val needed = layers.filter { it.visible && it.isActiveAt(positionMs) }
+        if (needed.all { slots[it.id]?.rendered == true }) finishToLive()
     }
 
     private fun createCachedPlayer(): ExoPlayer {
@@ -488,6 +566,13 @@ class LayerPreviewEngine(private val context: Context, private val cache: Render
             setSeekParameters(seekParams)
             playWhenReady = false
             cachedView?.let { setVideoTextureView(it) }
+            addListener(
+                object : Player.Listener {
+                    override fun onRenderedFirstFrame() {
+                        if (pendingToCached) finishToCached()
+                    }
+                },
+            )
         }
     }
 
@@ -512,7 +597,16 @@ class LayerPreviewEngine(private val context: Context, private val cache: Render
             )
         }
         views[layer.id]?.let { player.setVideoTextureView(it) }
-        return Slot(layer.id, player)
+        val slot = Slot(layer.id, player)
+        player.addListener(
+            object : Player.Listener {
+                override fun onRenderedFirstFrame() {
+                    slot.rendered = true
+                    checkLiveHandoff()
+                }
+            },
+        )
+        return slot
     }
 
     private fun configure(slot: Slot, layer: Layer, pos: Long, forceSeek: Boolean) {
@@ -554,6 +648,7 @@ class LayerPreviewEngine(private val context: Context, private val cache: Render
     }
 
     private companion object {
+        const val HANDOFF_TIMEOUT_MS = 1200L
         const val MAX_SLOTS = 5
         const val PREWARM_MS = 1500L
         const val PLAY_DRIFT_MS = 300L
