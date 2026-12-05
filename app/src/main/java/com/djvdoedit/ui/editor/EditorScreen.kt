@@ -93,6 +93,7 @@ import com.djvdoedit.domain.model.CanvasAspect
 import com.djvdoedit.domain.model.Layer
 import com.djvdoedit.domain.model.Timeline
 import com.djvdoedit.render.cache.PreviewQuality
+import com.djvdoedit.render.cache.ChunkState
 import com.djvdoedit.render.cache.RenderCache
 import com.djvdoedit.render.preview.LayerPreviewEngine
 import com.djvdoedit.render.thumbnail.ThumbnailLoader
@@ -303,6 +304,9 @@ fun EditorScreen(
                         EffectsPanel(
                             layer = selected,
                             frameMs = effectFrameMs,
+                            rendering = cache.state(cache.chunkAt(engine.positionMs)).let {
+                                it == ChunkState.PENDING || it == ChunkState.RENDERING
+                            },
                             activeId = activeEffectId,
                             onActiveChange = { activeEffectId = it },
                             onApply = { effectId ->

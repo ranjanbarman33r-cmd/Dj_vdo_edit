@@ -54,7 +54,12 @@ enum class PreviewQuality(val label: String, val shortSide: Int) {
 }
 
 /** Per-chunk state shown as the coloured line on the timeline. */
-enum class ChunkState { EMPTY, PENDING, RENDERING, READY, FAILED }
+enum class ChunkState {
+    EMPTY, PENDING, RENDERING, READY, FAILED,
+
+    /** One untouched clip fills the chunk: nothing to render, the clip itself plays (already "green"). */
+    LIVE,
+}
 
 /**
  * Pre-rendered preview cache.
@@ -80,6 +85,9 @@ class RenderCache(private val context: Context, private val scope: CoroutineScop
 
     /** Hash per chunk index; null = nothing visible in that chunk. */
     private var hashes: List<String?> = emptyList()
+
+    /** True for chunks that need no render: a single clip without effects covers the whole chunk. */
+    private var passthrough: List<Boolean> = emptyList()
     private val ready = HashSet<String>()
     private val failed = HashSet<String>()
 
@@ -156,6 +164,7 @@ class RenderCache(private val context: Context, private val scope: CoroutineScop
     fun state(index: Int): ChunkState {
         @Suppress("UNUSED_VARIABLE") val observe = version
         val hash = hashes.getOrNull(index) ?: return ChunkState.EMPTY
+        if (passthrough.getOrNull(index) == true) return ChunkState.LIVE
         if (editing) return ChunkState.PENDING
         return when {
             hash in ready -> ChunkState.READY
@@ -206,9 +215,16 @@ class RenderCache(private val context: Context, private val scope: CoroutineScop
             val touching = visible.filter { it.startMs < w1 && it.endMs > w0 }
             if (touching.isEmpty()) null else hashOf(touching, w0, w1, side)
         }
+        passthrough = List(count) { i ->
+            val w0 = i * CHUNK_MS
+            val w1 = minOf(w0 + CHUNK_MS, total)
+            val touching = visible.filter { it.startMs < w0 + CHUNK_MS && it.endMs > w0 }
+            val only = touching.singleOrNull()
+            only != null && only.effects.isEmpty() && only.startMs <= w0 && only.endMs >= w1
+        }
         chunkCount = count
         // A render in flight for a hash nobody wants any more is wasted work.
-        val wanted = hashes.filterNotNull().toHashSet()
+        val wanted = hashes.filterIndexed { i, _ -> passthrough.getOrNull(i) != true }.filterNotNull().toHashSet()
         if (activeHash != null && activeHash !in wanted) cancelActive()
         trimDisk(wanted)
         bump()
@@ -260,7 +276,7 @@ class RenderCache(private val context: Context, private val scope: CoroutineScop
     private fun nextChunk(): Int? {
         val need = hashes.indices.filter { i ->
             val h = hashes[i]
-            h != null && h !in ready && h !in failed
+            h != null && passthrough.getOrNull(i) != true && h !in ready && h !in failed
         }
         return need.firstOrNull { it >= playheadChunk } ?: need.firstOrNull()
     }

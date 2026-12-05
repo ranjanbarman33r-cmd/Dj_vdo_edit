@@ -76,6 +76,7 @@ import kotlinx.coroutines.withContext
 fun EffectsPanel(
     layer: Layer,
     frameMs: Long,
+    rendering: Boolean,
     activeId: String?,
     onActiveChange: (String?) -> Unit,
     onApply: (effectId: String) -> Unit,
@@ -115,8 +116,8 @@ fun EffectsPanel(
         Row(Modifier.fillMaxWidth().padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Effects", color = Color.White, fontSize = 14.sp)
             Text(
-                "  ${EffectCatalog.all.size} effects",
-                color = EditorPalette.TickMajor,
+                if (rendering) "  Rendering preview…" else "  ${EffectCatalog.all.size} effects",
+                color = if (rendering) Color(0xFFFFD66B) else EditorPalette.TickMajor,
                 fontSize = 11.sp,
                 modifier = Modifier.weight(1f),
             )

@@ -11,7 +11,6 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.media3.common.C
-import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
@@ -22,8 +21,6 @@ import com.djvdoedit.domain.model.AudioClip
 import com.djvdoedit.domain.model.Layer
 import com.djvdoedit.render.cache.ChunkState
 import com.djvdoedit.render.cache.RenderCache
-import com.djvdoedit.render.effects.EffectCatalog
-import com.djvdoedit.render.effects.ShaderEffect
 import kotlin.math.abs
 
 /**
@@ -45,7 +42,6 @@ class LayerPreviewEngine(private val context: Context, private val cache: Render
         var uri: String? = null
         var needsSeek = true
         var lastSeekAt = 0L
-        var effectsKey = ""
     }
 
     private class AudioSlot(val clipId: String, val player: ExoPlayer) {
@@ -257,7 +253,7 @@ class LayerPreviewEngine(private val context: Context, private val cache: Render
         val next = idx + 1
         if (next >= cache.chunkCount) return true
         return when (cache.state(next)) {
-            ChunkState.READY, ChunkState.EMPTY, ChunkState.FAILED -> true
+            ChunkState.READY, ChunkState.EMPTY, ChunkState.FAILED, ChunkState.LIVE -> true
             else -> false // keep one chunk of lead so rendering stays ahead of playback
         }
     }
@@ -267,7 +263,7 @@ class LayerPreviewEngine(private val context: Context, private val cache: Render
         if (pos >= totalMs) return true
         return when (cache.state(cache.chunkAt(pos))) {
             ChunkState.READY -> canPlayFrom(cache.chunkAt(pos))
-            ChunkState.EMPTY, ChunkState.FAILED -> true
+            ChunkState.EMPTY, ChunkState.FAILED, ChunkState.LIVE -> true
             else -> false
         }
     }
@@ -408,7 +404,7 @@ class LayerPreviewEngine(private val context: Context, private val cache: Render
                     return
                 }
                 ChunkState.EMPTY -> suppressLive = true // nothing on screen here: no decoders needed
-                ChunkState.FAILED -> Unit // rendering failed: fall back to live decoding
+                ChunkState.FAILED, ChunkState.LIVE -> Unit // nothing to render (or it failed): decode the clip live
             }
             if (cachedMode) leaveCached()
             lastChunk = idx
@@ -528,7 +524,6 @@ class LayerPreviewEngine(private val context: Context, private val cache: Render
             player.prepare()
             slot.needsSeek = true
         }
-        applyLiveEffects(slot, layer)
         val volume = if (layer.clip.muted) 0f else 1f
         if (player.volume != volume) player.volume = volume
         val speed = layer.clip.speed
@@ -556,23 +551,6 @@ class LayerPreviewEngine(private val context: Context, private val cache: Render
                 slot.lastSeekAt = now
             }
         }
-    }
-
-    /**
-     * Shows the layer's effects in the live view too, so a tapped effect is visible at once, before its
-     * chunk has been rendered. Not while a slider/drag is running (it would rebuild the effect chain every tick).
-     */
-    private fun applyLiveEffects(slot: Slot, layer: Layer) {
-        if (scrubbing) return
-        val key = layer.effects.joinToString("|") { "${it.effectId}:${(it.intensity * 100).toInt()}" }
-        if (key == slot.effectsKey) return
-        slot.effectsKey = key
-        val list = ArrayList<Effect>()
-        layer.effects.forEach { inst ->
-            val def = EffectCatalog.find(inst.effectId) ?: return@forEach
-            if (inst.intensity > 0.001f) list += ShaderEffect(def, inst.intensity, 0L)
-        }
-        runCatching { slot.player.setVideoEffects(list) }
     }
 
     private companion object {

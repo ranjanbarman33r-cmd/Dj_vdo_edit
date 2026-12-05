@@ -659,7 +659,7 @@ private fun ClipStrip(
                     val x1 = centerPx + (segEnd - engine.positionMs) * pxPerMs
                     if (x1 < visL || x0 > visR) continue
                     val color = when (cache.state(i)) {
-                        ChunkState.READY -> CacheGreen
+                        ChunkState.READY, ChunkState.LIVE -> CacheGreen
                         ChunkState.RENDERING -> CacheYellow
                         ChunkState.FAILED -> CacheRed
                         else -> CacheGrey
