@@ -160,7 +160,7 @@ class LayerPreviewEngine(private val context: Context, private val cache: Render
     var forceLive by mutableStateOf(false)
         private set
 
-    fun setForceLive(value: Boolean) {
+    fun holdLive(value: Boolean) {
         if (forceLive == value) return
         forceLive = value
         lastChunk = -1

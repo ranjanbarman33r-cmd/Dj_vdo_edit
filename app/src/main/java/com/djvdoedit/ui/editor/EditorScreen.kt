@@ -247,7 +247,7 @@ fun EditorScreen(
     }
     // Effect screen: real players only, no rendering. The paused frame is grabbed and the effects are applied to it on the GPU.
     LaunchedEffect(effectsVisible) {
-        engine.setForceLive(effectsVisible)
+        engine.holdLive(effectsVisible)
         cache.setHeld(effectsVisible)
     }
     val stillRenderer = remember { EffectStillRenderer(context.applicationContext) }
