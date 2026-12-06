@@ -16,6 +16,8 @@ class ParamSpec(
     /** Shown after the number, e.g. "%". [displayScale] converts the stored value to what is displayed. */
     val unit: String = "",
     val displayScale: Float = 1f,
+    /** TOGGLE only: the stored value 0 means "on" (used where the shader's default of 0 is the enabled state). */
+    val inverted: Boolean = false,
 )
 
 /** Every effect algorithm and all of its controls: nothing the shader reads is left un-adjustable. */
@@ -26,6 +28,7 @@ object EffectSchemas {
     private fun pct(label: String, slot: Int, min: Float = 0f, max: Float = 1f) = s(label, slot, min, max, "%", 100f)
     private fun i(label: String, slot: Int, min: Float, max: Float) = ParamSpec(label, slot, ParamType.INT, min, max)
     private fun angle(label: String, slot: Int) = ParamSpec(label, slot, ParamType.ANGLE, 0f, 1f, unit = "°", displayScale = 360f)
+    private fun extendEdges() = ParamSpec("Extend edges", 15, ParamType.TOGGLE, inverted = true)
     private fun toggle(label: String, slot: Int) = ParamSpec(label, slot, ParamType.TOGGLE)
     private fun choice(label: String, slot: Int, vararg o: String) =
         ParamSpec(label, slot, ParamType.CHOICE, 0f, (o.size - 1).toFloat(), options = o.toList())
@@ -43,13 +46,13 @@ object EffectSchemas {
         3 to listOf(color("Dark colour", 0), color("Middle colour", 4), color("Light colour", 8)),
         4 to listOf(pct("Strength", 0), pct("Size", 1), pct("Softness", 2), color("Colour", 4)),
         5 to listOf(pct("Amount", 0, 0f, 0.8f), s("Grain size (cells)", 1, 80f, 900f), toggle("Monochrome", 2)),
-        6 to listOf(pct("Radius", 0, 0f, 0.1f)),
-        7 to listOf(pct("Centre X", 0), pct("Centre Y", 1), pct("Strength", 2)),
+        6 to listOf(pct("Radius", 0, 0f, 0.1f), extendEdges()),
+        7 to listOf(pct("Centre X", 0), pct("Centre Y", 1), pct("Strength", 2), extendEdges()),
         8 to listOf(
             choice("Direction", 0, "Horizontal", "Vertical"), pct("Focus position", 1),
             pct("Sharp band", 2, 0f, 0.5f), pct("Blur radius", 3, 0f, 0.12f),
         ),
-        9 to listOf(angle("Direction", 0), pct("Length", 1, 0f, 0.4f), toggle("Trail (one-sided)", 2)),
+        9 to listOf(angle("Direction", 0), pct("Length", 1, 0f, 0.4f), toggle("Trail (one-sided)", 2), extendEdges()),
         10 to listOf(i("Pixels across", 0, 6f, 400f)),
         11 to listOf(i("Dots across", 0, 15f, 220f), toggle("Monochrome", 1)),
         12 to listOf(pct("Level", 0), color("Dark colour", 4), color("Light colour", 8)),
@@ -92,7 +95,7 @@ object EffectSchemas {
         42 to listOf(s("Start zoom", 0, 0.5f, 3.5f), s("End zoom", 1, 0.5f, 3.5f), s("Duration (s)", 2, 0.5f, 30f), toggle("Pan", 3)),
         43 to listOf(angle("Colour kept", 0), pct("Width", 1, 0f, 0.5f)),
         44 to listOf(pct("Depth", 0), s("Speed (Hz)", 1, 0f, 6f)),
-        45 to listOf(pct("Centre X", 0), pct("Centre Y", 1), s("Sweep (turns)", 2, 0f, 1f)),
+        45 to listOf(pct("Centre X", 0), pct("Centre Y", 1), s("Sweep (turns)", 2, 0f, 1f), extendEdges()),
         46 to listOf(i("Colour levels", 0, 2f, 14f), s("Line strength", 1, 0f, 10f)),
         47 to listOf(s("Brush size", 0, 1f, 20f)),
         48 to listOf(pct("Spread", 0, 0f, 0.08f), angle("Direction", 1)),

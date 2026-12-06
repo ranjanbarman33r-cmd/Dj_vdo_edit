@@ -229,7 +229,7 @@ class RenderCache(private val context: Context, private val scope: CoroutineScop
             val w1 = minOf(w0 + CHUNK_MS, total)
             val touching = visible.filter { it.startMs < w0 + CHUNK_MS && it.endMs > w0 }
             val only = touching.singleOrNull()
-            only != null && only.effects.isEmpty() && only.startMs <= w0 && only.endMs >= w1
+            only != null && only.effects.none { it.enabled } && only.startMs <= w0 && only.endMs >= w1
         }
         chunkCount = count
         // A render in flight for a hash nobody wants any more is wasted work.
@@ -256,6 +256,7 @@ class RenderCache(private val context: Context, private val scope: CoroutineScop
             // Effects change the pixels. Animated ones also depend on the time into the layer.
             var animated = false
             for (e in layer.effects) {
+                if (!e.enabled) continue
                 val def = EffectCatalog.find(e.effectId) ?: continue
                 sb.append('~').append(def.id).append(':').append((e.intensity * 100f).roundToInt())
                     .append('s').append((e.speed * 100f).roundToInt())

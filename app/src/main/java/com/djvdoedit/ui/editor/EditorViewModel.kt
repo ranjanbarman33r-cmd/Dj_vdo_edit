@@ -240,6 +240,18 @@ class EditorViewModel(
         commit(EditOperations.removeEffect(tl, id, instanceId))
     }
 
+    fun moveEffectOfSelected(instanceId: String, delta: Int) {
+        val tl = timeline ?: return
+        val id = _state.value.selectedLayerId ?: return
+        commit(EditOperations.moveEffect(tl, id, instanceId, delta))
+    }
+
+    fun duplicateEffectOfSelected(instanceId: String) {
+        val tl = timeline ?: return
+        val id = _state.value.selectedLayerId ?: return
+        commit(EditOperations.duplicateEffect(tl, id, instanceId))
+    }
+
     fun clearEffectsOfSelected() {
         val tl = timeline ?: return
         val id = _state.value.selectedLayerId ?: return

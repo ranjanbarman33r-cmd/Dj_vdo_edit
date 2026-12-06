@@ -185,6 +185,7 @@ class EffectStillRenderer(private val context: Context) {
         fun stepsFor(layer: Layer, positionMs: Long): List<Step> {
             val layerMs = (positionMs - layer.startMs).coerceAtLeast(0L)
             return layer.effects.mapNotNull { inst ->
+                if (!inst.enabled) return@mapNotNull null
                 val def = EffectCatalog.find(inst.effectId) ?: return@mapNotNull null
                 val amount = EffectEval.intensity(inst, layerMs)
                 if (amount <= 0.001f) return@mapNotNull null

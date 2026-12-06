@@ -46,6 +46,7 @@ object ProjectJson {
                     .put("speed", e.speed.toDouble())
                     .put("startMs", e.startMs)
                     .put("endMs", e.endMs)
+                    .put("enabled", e.enabled)
                     .also { o ->
                         if (e.tracks.isNotEmpty()) o.put("tracks", JSONArray().also { ta ->
                             e.tracks.forEach { (prop, keys) ->
@@ -69,6 +70,7 @@ object ProjectJson {
                 effectId = o.getString("effectId"),
                 intensity = o.optDouble("intensity", 1.0).toFloat(),
                 speed = o.optDouble("speed", 1.0).toFloat(),
+                enabled = o.optBoolean("enabled", true),
                 startMs = o.optLong("startMs", 0L),
                 endMs = o.optLong("endMs", 0L),
                 params = o.optJSONArray("params")?.let { a -> List(a.length()) { k -> a.getDouble(k).toFloat() } },

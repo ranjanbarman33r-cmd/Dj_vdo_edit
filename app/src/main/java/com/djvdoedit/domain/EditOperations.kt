@@ -147,6 +147,21 @@ object EditOperations {
         l.copy(effects = l.effects.map { if (it.id == instanceId) change(it) else it })
     }
 
+    /** Moves one effect up (+1: applied later) or down (-1) in the layer's stack. */
+    fun moveEffect(timeline: Timeline, layerId: String, instanceId: String, delta: Int): Timeline =
+        update(timeline, layerId) { l ->
+            val from = l.effects.indexOfFirst { it.id == instanceId }
+            val to = (from + delta).coerceIn(0, (l.effects.size - 1).coerceAtLeast(0))
+            if (from < 0 || from == to) l else l.copy(effects = l.effects.toMutableList().also { it.add(to, it.removeAt(from)) })
+        }
+
+    fun duplicateEffect(timeline: Timeline, layerId: String, instanceId: String): Timeline =
+        update(timeline, layerId) { l ->
+            val i = l.effects.indexOfFirst { it.id == instanceId }
+            if (i < 0 || l.effects.size >= MAX_EFFECTS_PER_LAYER) l
+            else l.copy(effects = l.effects.toMutableList().also { it.add(i + 1, l.effects[i].copy(id = java.util.UUID.randomUUID().toString())) })
+        }
+
     fun clearEffects(timeline: Timeline, layerId: String): Timeline =
         update(timeline, layerId) { it.copy(effects = emptyList()) }
 

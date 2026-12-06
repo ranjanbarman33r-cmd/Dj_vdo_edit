@@ -29,6 +29,7 @@ class ShaderEffect(
 
 /** The shader effect for one applied effect (with all its customised controls), or null if it does nothing. */
 fun shaderEffectFor(instance: EffectInstance, timeOffsetMs: Long): ShaderEffect? {
+    if (!instance.enabled) return null
     val def = EffectCatalog.find(instance.effectId) ?: return null
     if (instance.intensity <= 0.001f && instance.tracks[com.djvdoedit.domain.model.Keyframes.INTENSITY].isNullOrEmpty()) return null
     return ShaderEffect(def, instance, timeOffsetMs)

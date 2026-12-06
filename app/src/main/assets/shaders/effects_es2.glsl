@@ -22,6 +22,11 @@ uniform mat4 uP;
 #define uP3 uP[3]
 
 vec3 tex(vec2 p) {
+  // "Extend edges" off (blur kinds 6, 7, 9, 45; parameter 15): picture outside the frame is black instead of a stretched border.
+  if (uP[3].w > 0.5 && (abs(uKind - 6.0) < 0.5 || abs(uKind - 7.0) < 0.5 || abs(uKind - 9.0) < 0.5 || abs(uKind - 45.0) < 0.5) &&
+      (p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0)) {
+    return vec3(0.0);
+  }
   return texture2D(uTexSampler, clamp(p, 0.0, 1.0)).rgb;
 }
 

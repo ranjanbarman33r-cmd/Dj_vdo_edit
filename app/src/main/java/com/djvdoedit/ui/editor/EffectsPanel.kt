@@ -7,7 +7,13 @@ import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.LaunchedEffect
@@ -94,6 +100,8 @@ fun EffectsPanel(
     onApply: (effectId: String) -> Unit,
     onRemove: (instanceId: String) -> Unit,
     onClear: () -> Unit,
+    onMove: (instanceId: String, delta: Int) -> Unit,
+    onDuplicate: (instanceId: String) -> Unit,
     onEditBegin: () -> Unit,
     onEdit: (instanceId: String, change: (EffectInstance) -> EffectInstance) -> Unit,
     onEditEnd: () -> Unit,
@@ -112,7 +120,8 @@ fun EffectsPanel(
     }
     val frameKey = "$frameUri@$frameMs"
 
-    var tab by remember { mutableStateOf(0) } // 0 = store, 1 = customize
+    var mode by remember { mutableStateOf(0) } // 0 = applied list, 1 = store, 2 = customize
+    var customId by remember { mutableStateOf<String?>(null) }
     var category by remember { mutableStateOf<EffectCategory?>(null) }
     var query by remember { mutableStateOf("") }
     val shown = remember(category, query) {
@@ -121,250 +130,181 @@ fun EffectsPanel(
         if (q.isEmpty()) base else base.filter { it.name.contains(q, ignoreCase = true) }
     }
     val applied = layer.effects
-    val active = applied.firstOrNull { it.id == activeId }
     val appliedIds = remember(applied) { applied.map { it.effectId }.toSet() }
+    LaunchedEffect(layer.id) { mode = 0; customId = null }
+    val custom = applied.firstOrNull { it.id == customId }
+    if (mode == 2 && custom == null) mode = 0
 
-    Column(modifier.fillMaxWidth().background(EditorPalette.Bar)) {
+    Column(modifier.fillMaxWidth().background(Color(0xFF26282B))) {
         Box(Modifier.fillMaxWidth().height(1.dp).background(EditorPalette.Divider))
-
-        // Header
-        Row(Modifier.fillMaxWidth().padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Effects", color = Color.White, fontSize = 14.sp)
-            Text(
-                if (rendering) "  Rendering preview…" else "  ${EffectCatalog.all.size} effects",
-                color = if (rendering) Color(0xFFFFD66B) else EditorPalette.TickMajor,
-                fontSize = 11.sp,
-                modifier = Modifier.weight(1f),
+        when (mode) {
+            2 -> EffectControls(
+                layer = layer,
+                instance = custom!!,
+                onEditBegin = onEditBegin,
+                onEdit = { change -> onEdit(custom.id, change) },
+                onEditEnd = onEditEnd,
+                onRemove = { onRemove(custom.id); mode = 0 },
+                onDuplicate = { onDuplicate(custom.id) },
+                onBack = { mode = 0 },
+                playheadMs = playheadMs,
+                onSeek = onSeek,
+                modifier = Modifier.fillMaxWidth().weight(1f),
             )
-            if (applied.isNotEmpty()) {
-                TextButton(onClick = onClear) { Text("Clear all", fontSize = 12.sp, color = EditorPalette.Marker) }
+            1 -> Column(Modifier.fillMaxWidth().weight(1f)) {
+                Row(Modifier.fillMaxWidth().padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { mode = 0; onActiveChange(null) }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
+                    }
+                    Text("Add effect", color = Color.White, fontSize = 14.sp)
+                    Text("  ${EffectCatalog.all.size} effects", color = EditorPalette.TickMajor, fontSize = 11.sp)
+                }
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        Modifier.width(108.dp).height(30.dp).clip(RoundedCornerShape(50)).background(EditorPalette.Pill).padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        BasicTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            singleLine = true,
+                            textStyle = TextStyle(color = Color.White, fontSize = 12.sp),
+                            cursorBrush = SolidColor(Color.White),
+                            modifier = Modifier.fillMaxWidth(),
+                            decorationBox = { inner ->
+                                if (query.isEmpty()) Text("Search", color = EditorPalette.TickMajor, fontSize = 12.sp)
+                                inner()
+                            },
+                        )
+                    }
+                    Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        CategoryLabel("All", category == null) { category = null }
+                        EffectCategory.entries.forEach { c -> CategoryLabel(c.label, category == c) { category = c } }
+                    }
+                }
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(92.dp),
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    items(shown, key = { it.id }) { def ->
+                        EffectTile(def, frame, frameKey, renderer, applied = def.id in appliedIds, onClick = { onApply(def.id) })
+                    }
+                }
+                if (shown.isEmpty()) {
+                    Box(Modifier.fillMaxWidth().height(40.dp), contentAlignment = Alignment.Center) {
+                        Text("No effect matches \"$query\"", color = EditorPalette.TickMajor, fontSize = 12.sp)
+                    }
+                }
             }
-            IconButton(onClick = onClose) {
-                Icon(Icons.Filled.Check, contentDescription = "Done", tint = EditorPalette.Icon)
-            }
-        }
-
-        LayerSelector(layers, layer.id, onSelectLayer)
-
-        // Applied effects of this layer
-        if (applied.isNotEmpty()) {
-            Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                applied.forEach { inst ->
-                    val def = EffectCatalog.find(inst.effectId)
-                    val isActive = inst.id == active?.id
+            else -> Row(Modifier.fillMaxWidth().weight(1f)) {
+                // Left column: close, and the keyframe / easing buttons (they work on a selected value in Customize).
+                Column(
+                    Modifier.width(54.dp).fillMaxHeight().padding(vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    IconButton(onClick = onClose, modifier = Modifier.size(40.dp)) {
+                        Icon(Icons.Filled.Check, contentDescription = "Done", tint = Color.White)
+                    }
+                    Text("◇", color = Color(0xFF55585C), fontSize = 20.sp, modifier = Modifier.padding(top = 6.dp))
+                    Text("∿", color = Color(0xFF55585C), fontSize = 20.sp)
+                }
+                Column(Modifier.weight(1f).fillMaxHeight().padding(end = 8.dp, top = 6.dp)) {
                     Row(
                         Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(if (isActive) Color.White else EditorPalette.Pill)
-                            .clickable { onActiveChange(if (isActive) null else inst.id) }
-                            .padding(start = 10.dp),
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFF0B2342))
+                            .clickable { onActiveChange(null); mode = 1 }
+                            .padding(horizontal = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            def?.name ?: "Missing effect",
-                            color = if (isActive) Color.Black else Color.White,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = 120.dp),
-                        )
-                        IconButton(onClick = { onRemove(inst.id) }, modifier = Modifier.size(28.dp)) {
-                            Icon(
-                                Icons.Filled.Close,
-                                contentDescription = "Remove",
-                                tint = if (isActive) Color.Black else EditorPalette.Icon,
-                                modifier = Modifier.size(14.dp),
+                        Text("+", color = Color(0xFF4DA3FF), fontSize = 20.sp)
+                        Text("  Add effect", color = Color.White, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                        Text("›", color = Color(0xFF4DA3FF), fontSize = 20.sp)
+                    }
+                    LazyColumn(Modifier.fillMaxWidth().weight(1f).padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(applied, key = { it.id }) { inst ->
+                            AppliedRow(
+                                inst,
+                                onOpen = { customId = inst.id; onActiveChange(inst.id); mode = 2 },
+                                onToggle = { onEdit(inst.id) { it.copy(enabled = !it.enabled) } },
+                                onMove = { delta -> onMove(inst.id, delta) },
                             )
                         }
+                        if (applied.isEmpty()) {
+                            item {
+                                Text(
+                                    "No effects on this layer yet. Tap Add effect.",
+                                    color = EditorPalette.TickMajor, fontSize = 12.sp, modifier = Modifier.padding(12.dp),
+                                )
+                            }
+                        } else if (applied.size > 1) {
+                            item {
+                                TextButton(onClick = onClear) { Text("Clear all", fontSize = 12.sp, color = EditorPalette.Marker) }
+                            }
+                        }
                     }
                 }
-                Text(
-                    "+ New",
-                    color = if (active == null) Color(0xFF7FD6FF) else Color.White,
-                    fontSize = 12.sp,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .border(BorderStroke(1.dp, EditorPalette.Handle), RoundedCornerShape(50))
-                        .clickable { onActiveChange(null) }
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                )
-            }
-        }
-
-        // Tabs
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-            TabLabel("Effects", tab == 0) { tab = 0 }
-            TabLabel(if (applied.isEmpty()) "Customize" else "Customize (${applied.size})", tab == 1) { tab = 1 }
-        }
-
-        if (tab == 0) {
-            // Search + categories
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Box(
-                    Modifier
-                        .width(108.dp)
-                        .height(30.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(EditorPalette.Pill)
-                        .padding(horizontal = 12.dp),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    BasicTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        singleLine = true,
-                        textStyle = TextStyle(color = Color.White, fontSize = 12.sp),
-                        cursorBrush = SolidColor(Color.White),
-                        modifier = Modifier.fillMaxWidth(),
-                        decorationBox = { inner ->
-                            if (query.isEmpty()) Text("Search", color = EditorPalette.TickMajor, fontSize = 12.sp)
-                            inner()
-                        },
-                    )
-                }
-                Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    CategoryLabel("All", category == null) { category = null }
-                    EffectCategory.entries.forEach { c ->
-                        CategoryLabel(c.label, category == c) { category = c }
-                    }
-                }
-            }
-
-            // Effect grid
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(92.dp),
-                modifier = Modifier.fillMaxWidth().weight(1f),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                items(shown, key = { it.id }) { def ->
-                    EffectTile(def, frame, frameKey, renderer, applied = def.id in appliedIds, onClick = {
-                        onApply(def.id)
-                    })
-                }
-            }
-            if (shown.isEmpty()) {
-                Box(Modifier.fillMaxWidth().height(40.dp), contentAlignment = Alignment.Center) {
-                    Text("No effect matches \"$query\"", color = EditorPalette.TickMajor, fontSize = 12.sp)
-                }
-            }
-        } else {
-            val target = active ?: applied.lastOrNull()
-            if (target == null) {
-                Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                    Text("Add an effect first, then tune every control here", color = EditorPalette.TickMajor, fontSize = 12.sp)
-                }
-            } else {
-                EffectControls(
-                    layer = layer,
-                    instance = target,
-                    onEditBegin = onEditBegin,
-                    onEdit = { change -> onEdit(target.id, change) },
-                    onEditEnd = onEditEnd,
-                    onRemove = { onRemove(target.id) },
-                    playheadMs = playheadMs,
-                    onSeek = onSeek,
-                    modifier = Modifier.fillMaxWidth().weight(1f),
-                )
             }
         }
     }
 }
 
+/** One applied effect: name, on/off eye, and a handle to drag it up or down in the stack. */
 @Composable
-private fun TabLabel(text: String, selected: Boolean, onClick: () -> Unit) {
-    Column(Modifier.clickable(onClick = onClick), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(
-            text,
-            color = if (selected) Color.White else EditorPalette.TickMajor,
-            fontSize = 13.sp,
-            modifier = Modifier.padding(vertical = 5.dp),
-        )
-        Box(Modifier.width(24.dp).height(2.dp).background(if (selected) Color.White else Color.Transparent))
-    }
-}
-
-/**
- * Layers as cards, bottom -> top. Swipe left/right to move to the neighbouring layer, or up/down
- * (up = the layer above, down = the layer below).
- */
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun LayerSelector(layers: List<Layer>, selectedId: String, onSelect: (String) -> Unit) {
-    if (layers.isEmpty()) return
-    val index = layers.indexOfFirst { it.id == selectedId }.coerceAtLeast(0)
-    val pager = rememberPagerState(initialPage = index) { layers.size }
-    LaunchedEffect(index, layers.size) {
-        if (pager.currentPage != index && index < layers.size) pager.animateScrollToPage(index)
-    }
-    LaunchedEffect(pager) {
-        snapshotFlow { pager.settledPage }.collect { page ->
-            val id = layers.getOrNull(page)?.id
-            if (id != null && id != selectedId) onSelect(id)
-        }
-    }
-    val currentIndex by rememberUpdatedState(index)
-    val currentLayers by rememberUpdatedState(layers)
-    Box(
+private fun AppliedRow(inst: EffectInstance, onOpen: () -> Unit, onToggle: () -> Unit, onMove: (Int) -> Unit) {
+    val def = EffectCatalog.find(inst.effectId)
+    val stepPx = with(androidx.compose.ui.platform.LocalDensity.current) { 52.dp.toPx() }
+    val move by rememberUpdatedState(onMove)
+    Row(
         Modifier
             .fillMaxWidth()
-            .pointerInput(Unit) {
-                var total = 0f
-                detectVerticalDragGestures(
-                    onDragStart = { total = 0f },
-                    onDragEnd = {
-                        val step = when {
-                            total < -48f -> 1 // swipe up: the layer above
-                            total > 48f -> -1 // swipe down: the layer below
-                            else -> 0
-                        }
-                        val target = (currentIndex + step).coerceIn(0, currentLayers.size - 1)
-                        if (step != 0 && target != currentIndex) onSelect(currentLayers[target].id)
-                    },
-                ) { _, dy -> total += dy }
-            },
+            .height(46.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xFF303236))
+            .clickable(onClick = onOpen)
+            .padding(start = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        HorizontalPager(
-            state = pager,
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 56.dp),
-            pageSpacing = 8.dp,
-            modifier = Modifier.fillMaxWidth().height(54.dp),
-        ) { page ->
-            val l = layers[page]
-            val isSelected = l.id == selectedId
-            Row(
-                Modifier
-                    .fillMaxSize()
-                    .padding(vertical = 3.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(EditorPalette.Pill)
-                    .then(if (isSelected) Modifier.border(BorderStroke(1.5.dp, Color.White), RoundedCornerShape(10.dp)) else Modifier)
-                    .padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text("Layer ${page + 1} of ${layers.size}", color = Color.White, fontSize = 12.sp)
-                    Text(
-                        "${l.clip.name} · ${formatClock(l.startMs)}–${formatClock(l.endMs)}",
-                        color = EditorPalette.TickMajor,
-                        fontSize = 10.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (l.effects.isNotEmpty()) {
-                    Text("fx ${l.effects.size}", color = Color(0xFFFFD66B), fontSize = 11.sp)
-                }
-            }
+        Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = Color(0xFF4DA3FF), modifier = Modifier.size(18.dp))
+        Text(
+            "  ${def?.name ?: "Missing effect"}",
+            color = if (inst.enabled) Color.White else EditorPalette.TickMajor,
+            fontSize = 14.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        IconButton(onClick = onToggle, modifier = Modifier.size(40.dp)) {
+            Icon(
+                if (inst.enabled) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
+                contentDescription = "Show / hide",
+                tint = if (inst.enabled) Color.White else EditorPalette.TickMajor,
+            )
+        }
+        Box(
+            Modifier
+                .size(width = 44.dp, height = 46.dp)
+                .pointerInput(inst.id) {
+                    var acc = 0f
+                    detectVerticalDragGestures(onDragStart = { acc = 0f }, onDragEnd = { acc = 0f }) { change, dy ->
+                        change.consume()
+                        acc += dy
+                        if (acc > stepPx) { move(1); acc = 0f } else if (acc < -stepPx) { move(-1); acc = 0f }
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Text("≡", color = EditorPalette.TickMajor, fontSize = 20.sp)
         }
     }
 }

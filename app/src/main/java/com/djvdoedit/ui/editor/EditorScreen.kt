@@ -233,7 +233,7 @@ fun EditorScreen(
     val screenHeightDp = LocalConfiguration.current.screenHeightDp
     val effectsVisible = effectsOpen && selected != null
     // The effect browser needs room, so the timeline shrinks while it is open.
-    val timelineHeight = if (effectsVisible) 150.dp else (screenHeightDp * 0.30f).coerceIn(170f, 280f).dp
+    val timelineHeight = if (effectsVisible) 112.dp else (screenHeightDp * 0.30f).coerceIn(170f, 280f).dp
     val animatedTimelineHeight by androidx.compose.animation.core.animateDpAsState(
         timelineHeight,
         animationSpec = androidx.compose.animation.core.tween(180),
@@ -282,7 +282,7 @@ fun EditorScreen(
         if (frame == null || l == null || !stillWanted) return@LaunchedEffect
         still = stillRenderer.render(frame, EffectStillRenderer.stepsFor(l, pausedPos))?.asImageBitmap()
     }
-    val effectsHeight = (screenHeightDp * 0.56f).coerceIn(320f, 520f).dp
+    val effectsHeight = (screenHeightDp * 0.40f).coerceIn(280f, 440f).dp
 
     Column(
         Modifier
@@ -322,8 +322,7 @@ fun EditorScreen(
                 )
 
                 if (!fullscreen) {
-                    // While the effect store is open the timeline is hidden: more room to judge the preview.
-                    if (!effectsVisible) LayerTimeline(
+                    LayerTimeline(
                         layers = layers,
                         selectedId = state.selectedLayerId,
                         audio = audio,
@@ -366,6 +365,8 @@ fun EditorScreen(
                             },
                             onRemove = vm::removeEffectFromSelected,
                             onClear = vm::clearEffectsOfSelected,
+                            onMove = vm::moveEffectOfSelected,
+                            onDuplicate = vm::duplicateEffectOfSelected,
                             // Dragging a control changes the chunk hashes every tick: hold rendering until release.
                             onEditBegin = actions.onBeginGesture,
                             onEdit = vm::editEffect,

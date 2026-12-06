@@ -78,6 +78,8 @@ data class EffectInstance(
     val endMs: Long = 0L,
     /** Keyframes per property ([Keyframes.INTENSITY], [Keyframes.SPEED] or a parameter slot 0..15); a property without keys is constant. */
     val tracks: Map<Int, List<Keyframe>> = emptyMap(),
+    /** False = the effect stays in the stack but is switched off (the eye button). */
+    val enabled: Boolean = true,
 )
 
 /** How the value moves from this keyframe to the next one. */
