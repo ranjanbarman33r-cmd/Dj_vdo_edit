@@ -1,6 +1,7 @@
 package com.djvdoedit.ui.editor
 
 import android.content.Intent
+import android.graphics.Bitmap
 import android.view.TextureView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -78,6 +79,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.foundation.Image
+import com.djvdoedit.render.effects.EffectStillRenderer
+import kotlinx.coroutines.delay
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -238,6 +245,43 @@ fun EditorScreen(
             l.sourcePositionAt(engine.positionMs.coerceIn(l.startMs, (l.endMs - 1).coerceAtLeast(l.startMs)))
         } ?: 0L
     }
+    // Effect screen: real players only, no rendering. The paused frame is grabbed and the effects are applied to it on the GPU.
+    LaunchedEffect(effectsVisible) {
+        engine.setForceLive(effectsVisible)
+        cache.setHeld(effectsVisible)
+    }
+    val stillRenderer = remember { EffectStillRenderer(context.applicationContext) }
+    DisposableEffect(Unit) { onDispose { stillRenderer.release() } }
+    var rawFrame by remember { mutableStateOf<Bitmap?>(null) }
+    var still by remember { mutableStateOf<ImageBitmap?>(null) }
+    val pausedPos by remember { derivedStateOf { if (engine.isPlaying) -1L else engine.positionMs } }
+    val stillLayer = selected
+    val chunkState = cache.state(cache.chunkAt(engine.positionMs))
+    val stillWanted = stillLayer != null && stillLayer.effects.isNotEmpty() && pausedPos >= 0L &&
+        stillLayer.isActiveAt(pausedPos) &&
+        (effectsVisible || (chunkState != ChunkState.READY && chunkState != ChunkState.LIVE))
+    val stillLayerId = stillLayer?.id
+    LaunchedEffect(stillWanted, stillLayerId, pausedPos, effectsVisible) {
+        if (!stillWanted || stillLayerId == null) {
+            rawFrame = null
+            still = null
+            return@LaunchedEffect
+        }
+        still = null
+        delay(160)
+        var tries = 0
+        while (!engine.layerReady(stillLayerId) && tries < 30) {
+            delay(50)
+            tries++
+        }
+        rawFrame = engine.captureLayerFrame(stillLayerId, 720)
+    }
+    LaunchedEffect(rawFrame, stillLayer?.effects, pausedPos) {
+        val frame = rawFrame
+        val l = stillLayer
+        if (frame == null || l == null || !stillWanted) return@LaunchedEffect
+        still = stillRenderer.render(frame, EffectStillRenderer.stepsFor(l, pausedPos))?.asImageBitmap()
+    }
     val effectsHeight = (screenHeightDp * 0.56f).coerceIn(320f, 520f).dp
 
     Column(
@@ -264,7 +308,7 @@ fun EditorScreen(
                     )
                 }
 
-                PreviewArea(layers, project.canvas, engine, Modifier.weight(1f))
+                PreviewArea(layers, project.canvas, engine, if (stillWanted) stillLayerId else null, still, Modifier.weight(1f))
 
                 ControlsRow(
                     canUndo = state.canUndo,
@@ -305,9 +349,7 @@ fun EditorScreen(
                             layers = layers,
                             layer = selected,
                             frameMs = effectFrameMs,
-                            rendering = cache.state(cache.chunkAt(engine.positionMs)).let {
-                                it == ChunkState.PENDING || it == ChunkState.RENDERING
-                            },
+                            rendering = false,
                             activeId = activeEffectId,
                             onActiveChange = { activeEffectId = it },
                             onSelectLayer = { id ->
@@ -461,7 +503,14 @@ private fun EditorTopBar(qualityLabel: String, onQuality: () -> Unit, onClose: (
 
 /** The canvas (project aspect ratio) with one video surface per live layer, stacked bottom -> top. */
 @Composable
-private fun PreviewArea(layers: List<Layer>, canvas: CanvasAspect, engine: LayerPreviewEngine, modifier: Modifier) {
+private fun PreviewArea(
+    layers: List<Layer>,
+    canvas: CanvasAspect,
+    engine: LayerPreviewEngine,
+    overlayLayerId: String?,
+    overlay: ImageBitmap?,
+    modifier: Modifier,
+) {
     Box(
         modifier.fillMaxWidth().background(EditorPalette.PreviewBg),
         contentAlignment = Alignment.Center,
@@ -475,7 +524,7 @@ private fun PreviewArea(layers: List<Layer>, canvas: CanvasAspect, engine: Layer
             // Live surfaces stay composed while they still hold the picture (hand-off in progress).
             for (layer in layers) {
                 if (layer.visible && layer.id in engine.slotIds) {
-                    key(layer.id) { LayerSurface(layer, engine) }
+                    key(layer.id) { LayerSurface(layer, engine, if (layer.id == overlayLayerId) overlay else null) }
                 }
             }
             if (engine.cachedMode || engine.cachedShown) {
@@ -510,7 +559,7 @@ private fun PreviewArea(layers: List<Layer>, canvas: CanvasAspect, engine: Layer
 }
 
 @Composable
-private fun LayerSurface(layer: Layer, engine: LayerPreviewEngine) {
+private fun LayerSurface(layer: Layer, engine: LayerPreviewEngine, overlay: ImageBitmap?) {
     // Recomposes only when the layer enters/leaves its time range, not on every playhead tick.
     val active by remember(layer.startMs, layer.endMs) {
         derivedStateOf { layer.isActiveAt(engine.positionMs) }
@@ -527,6 +576,14 @@ private fun LayerSurface(layer: Layer, engine: LayerPreviewEngine) {
                 .alpha(if (active && aspect != null) 1f else 0.01f),
             onRelease = { engine.detachView(layer.id, it) },
         )
+        if (overlay != null && aspect != null && aspect > 0f) {
+            Image(
+                bitmap = overlay,
+                contentDescription = null,
+                contentScale = ContentScale.FillBounds,
+                modifier = Modifier.aspectRatio(aspect),
+            )
+        }
     }
 }
 

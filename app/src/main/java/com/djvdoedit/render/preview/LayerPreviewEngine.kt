@@ -156,6 +156,33 @@ class LayerPreviewEngine(private val context: Context, private val cache: Render
     }
 
     /** Re-evaluates what to show without seeking (e.g. when a chunk finished rendering while paused). */
+    /** While true the clips play live (no cached chunks): the effect screen shows the real players. */
+    var forceLive by mutableStateOf(false)
+        private set
+
+    fun setForceLive(value: Boolean) {
+        if (forceLive == value) return
+        forceLive = value
+        lastChunk = -1
+        reconcile(forceSeek = true)
+    }
+
+    /** True when the layer's player has a settled, drawn frame (safe to grab as a still). */
+    fun layerReady(layerId: String): Boolean {
+        val slot = slots[layerId] ?: return false
+        return slot.rendered && slot.player.playbackState == Player.STATE_READY
+    }
+
+    /** The frame currently shown by the layer's live view, scaled so its longer side is [maxSide]. */
+    fun captureLayerFrame(layerId: String, maxSide: Int): android.graphics.Bitmap? {
+        val view = views[layerId] ?: return null
+        val aspect = aspects[layerId] ?: return null
+        if (!view.isAvailable || aspect <= 0f) return null
+        val w = if (aspect >= 1f) maxSide else (maxSide * aspect).toInt()
+        val h = if (aspect >= 1f) (maxSide / aspect).toInt() else maxSide
+        return runCatching { view.getBitmap(w.coerceAtLeast(2) and 1.inv(), h.coerceAtLeast(2) and 1.inv()) }.getOrNull()
+    }
+
     fun refresh() {
         if (!isPlaying) reconcile(forceSeek = false)
     }
@@ -411,7 +438,7 @@ class LayerPreviewEngine(private val context: Context, private val cache: Render
     private fun reconcileVideo(forceSeek: Boolean) {
         val pos = positionMs
         var suppressLive = false
-        if (cache != null) {
+        if (cache != null && !forceLive) {
             cache.setPlayhead(pos)
             val idx = cache.chunkAt(pos)
             val state = if (pos >= totalMs) ChunkState.EMPTY else cache.state(idx)
@@ -444,6 +471,8 @@ class LayerPreviewEngine(private val context: Context, private val cache: Render
             }
             if (cachedMode) leaveCached()
             lastChunk = idx
+        } else if (cachedMode) {
+            leaveCached()
         }
         val visible = layers.filter { it.visible }
         val active = visible.filter { it.isActiveAt(pos) }.asReversed() // top layer first: it gets a player first

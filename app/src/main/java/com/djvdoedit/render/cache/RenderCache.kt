@@ -96,6 +96,9 @@ class RenderCache(private val context: Context, private val scope: CoroutineScop
     private var activeHash: String? = null
     private var paused = false
     private var editing = false
+
+    /** Held from outside (the effect screen previews effects on a still frame, so nothing needs rendering). */
+    private var held = false
     private var playheadChunk = 0
     private var renderRatioEma = 0.0
     private var renderedCount = 0
@@ -134,6 +137,12 @@ class RenderCache(private val context: Context, private val scope: CoroutineScop
         quality = newQuality
         // While a layer is being dragged the hashes change every frame; recompute once when it is dropped.
         if (!editing) recompute()
+    }
+
+    fun setHeld(value: Boolean) {
+        if (held == value) return
+        held = value
+        if (value) cancelActive() else kick()
     }
 
     fun setPlayhead(ms: Long) {
@@ -264,12 +273,12 @@ class RenderCache(private val context: Context, private val scope: CoroutineScop
     // ----------------------------------------------------------------------------------- rendering
 
     private fun kick() {
-        if (paused || timeline.layers.isEmpty()) return
+        if (paused || held || timeline.layers.isEmpty()) return
         if (renderJob?.isActive == true) return
         renderJob = scope.launch {
             // Let a burst of edits settle first: no render is started (and thrown away) for every tap.
             delay(START_DELAY_MS)
-            while (!paused) {
+            while (!paused && !held) {
                 val index = nextChunk() ?: break
                 renderChunk(index)
             }
