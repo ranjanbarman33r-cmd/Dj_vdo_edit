@@ -263,6 +263,14 @@ class RenderCache(private val context: Context, private val scope: CoroutineScop
                 e.params?.let { p -> sb.append('p').append(p.joinToString(",") { v -> (v * 1000f).roundToInt().toString() }) }
                 // Time-dependent output: animated effects, and effects limited to a time range.
                 if (def.animated || e.startMs > 0L || e.endMs > 0L) animated = true
+                if (e.tracks.isNotEmpty()) {
+                    animated = true
+                    for ((prop, keys) in e.tracks.toSortedMap()) {
+                        sb.append('k').append(prop).append('[')
+                        keys.forEach { k -> sb.append(k.timeMs).append(':').append((k.value * 1000f).roundToInt()).append(k.ease.ordinal).append(';') }
+                        sb.append(']')
+                    }
+                }
             }
             if (animated) sb.append('@').append(a - layer.startMs)
         }

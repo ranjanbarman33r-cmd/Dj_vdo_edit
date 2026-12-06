@@ -46,6 +46,15 @@ object ProjectJson {
                     .put("speed", e.speed.toDouble())
                     .put("startMs", e.startMs)
                     .put("endMs", e.endMs)
+                    .also { o ->
+                        if (e.tracks.isNotEmpty()) o.put("tracks", JSONArray().also { ta ->
+                            e.tracks.forEach { (prop, keys) ->
+                                ta.put(JSONObject().put("prop", prop).put("keys", JSONArray().also { ka ->
+                                    keys.forEach { k -> ka.put(JSONObject().put("t", k.timeMs).put("v", k.value.toDouble()).put("e", k.ease.name)) }
+                                }))
+                            }
+                        })
+                    }
                     .also { o -> e.params?.let { p -> o.put("params", JSONArray().also { a -> p.forEach { v -> a.put(v.toDouble()) } }) } },
             )
         }
@@ -63,6 +72,22 @@ object ProjectJson {
                 startMs = o.optLong("startMs", 0L),
                 endMs = o.optLong("endMs", 0L),
                 params = o.optJSONArray("params")?.let { a -> List(a.length()) { k -> a.getDouble(k).toFloat() } },
+                tracks = o.optJSONArray("tracks")?.let { ta ->
+                    buildMap {
+                        for (n in 0 until ta.length()) {
+                            val t = ta.getJSONObject(n)
+                            val ka = t.getJSONArray("keys")
+                            put(t.getInt("prop"), List(ka.length()) { j ->
+                                val k = ka.getJSONObject(j)
+                                com.djvdoedit.domain.model.Keyframe(
+                                    k.getLong("t"), k.getDouble("v").toFloat(),
+                                    runCatching { com.djvdoedit.domain.model.Ease.valueOf(k.optString("e", "LINEAR")) }
+                                        .getOrDefault(com.djvdoedit.domain.model.Ease.LINEAR),
+                                )
+                            })
+                        }
+                    }
+                } ?: emptyMap(),
             )
         }
 

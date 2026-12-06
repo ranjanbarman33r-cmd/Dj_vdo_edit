@@ -97,6 +97,8 @@ fun EffectsPanel(
     onEditBegin: () -> Unit,
     onEdit: (instanceId: String, change: (EffectInstance) -> EffectInstance) -> Unit,
     onEditEnd: () -> Unit,
+    playheadMs: () -> Long,
+    onSeek: (Long) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -269,6 +271,8 @@ fun EffectsPanel(
                     onEdit = { change -> onEdit(target.id, change) },
                     onEditEnd = onEditEnd,
                     onRemove = { onRemove(target.id) },
+                    playheadMs = playheadMs,
+                    onSeek = onSeek,
                     modifier = Modifier.fillMaxWidth().weight(1f),
                 )
             }

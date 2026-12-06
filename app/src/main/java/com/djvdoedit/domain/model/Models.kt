@@ -76,7 +76,15 @@ data class EffectInstance(
     /** The effect is only active between these times of the layer on the timeline; [endMs] 0 = until the layer ends. */
     val startMs: Long = 0L,
     val endMs: Long = 0L,
+    /** Keyframes per property ([Keyframes.INTENSITY], [Keyframes.SPEED] or a parameter slot 0..15); a property without keys is constant. */
+    val tracks: Map<Int, List<Keyframe>> = emptyMap(),
 )
+
+/** How the value moves from this keyframe to the next one. */
+enum class Ease(val label: String) { LINEAR("Linear"), SMOOTH("Smooth"), HOLD("Hold") }
+
+/** A value at a time counted from the start of the effect ([timeMs]). */
+data class Keyframe(val timeMs: Long, val value: Float, val ease: Ease = Ease.LINEAR)
 
 /** A clip placed on the timeline. One video = one layer; [startMs] is where it begins on the project timeline. */
 data class Layer(

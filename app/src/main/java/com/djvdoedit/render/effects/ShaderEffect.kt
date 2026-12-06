@@ -20,33 +20,24 @@ import com.djvdoedit.domain.model.EffectInstance
  */
 class ShaderEffect(
     private val def: EffectDef,
-    private val params: FloatArray,
-    private val intensity: Float,
-    private val speed: Float,
-    private val startMs: Long,
-    private val endMs: Long,
+    private val instance: EffectInstance,
     private val timeOffsetMs: Long,
 ) : GlEffect {
     override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram =
-        EffectShaderProgram(context, def, params, intensity.coerceIn(0f, 1f), speed, startMs, endMs, timeOffsetMs * 1000L, useHdr)
+        EffectShaderProgram(context, def, instance, timeOffsetMs * 1000L, useHdr)
 }
 
 /** The shader effect for one applied effect (with all its customised controls), or null if it does nothing. */
 fun shaderEffectFor(instance: EffectInstance, timeOffsetMs: Long): ShaderEffect? {
     val def = EffectCatalog.find(instance.effectId) ?: return null
-    if (instance.intensity <= 0.001f) return null
-    val params = FloatArray(16) { k -> instance.params?.getOrNull(k) ?: def.params[k] }
-    return ShaderEffect(def, params, instance.intensity, instance.speed, instance.startMs, instance.endMs, timeOffsetMs)
+    if (instance.intensity <= 0.001f && instance.tracks[com.djvdoedit.domain.model.Keyframes.INTENSITY].isNullOrEmpty()) return null
+    return ShaderEffect(def, instance, timeOffsetMs)
 }
 
 private class EffectShaderProgram(
     context: Context,
     private val def: EffectDef,
-    private val params: FloatArray,
-    private val intensity: Float,
-    private val speed: Float,
-    private val startMs: Long,
-    private val endMs: Long,
+    private val instance: EffectInstance,
     private val timeOffsetUs: Long,
     useHdr: Boolean,
 ) : BaseGlShaderProgram(useHdr, 1) {
@@ -88,11 +79,10 @@ private class EffectShaderProgram(
             glProgram.setFloatUniform("uKind", def.kind.toFloat())
             // Time into the layer on the timeline: gates the effect to its start..end range.
             val layerMs = (presentationTimeUs + timeOffsetUs) / 1000L
-            val active = layerMs >= startMs && (endMs <= 0L || layerMs <= endMs)
-            glProgram.setFloatUniform("uAmt", if (active) intensity else 0f)
-            glProgram.setFloatUniform("uTime", (presentationTimeUs + timeOffsetUs) / 1_000_000f * speed)
+            glProgram.setFloatUniform("uAmt", if (EffectEval.active(instance, layerMs)) EffectEval.intensity(instance, layerMs) else 0f)
+            glProgram.setFloatUniform("uTime", EffectEval.timeSeconds(instance, layerMs))
             glProgram.setFloatsUniform("uRes", resolution)
-            glProgram.setFloatsUniform("uP", params)
+            glProgram.setFloatsUniform("uP", EffectEval.params(instance, def, layerMs))
             glProgram.bindAttributesAndUniforms()
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, /* first= */ 0, /* count= */ 4)
         } catch (e: GlUtil.GlException) {

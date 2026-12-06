@@ -370,6 +370,8 @@ fun EditorScreen(
                             onEditBegin = actions.onBeginGesture,
                             onEdit = vm::editEffect,
                             onEditEnd = actions.onEndGesture,
+                            playheadMs = { engine.positionMs },
+                            onSeek = { engine.seekTo(it) },
                             onClose = { effectsOpen = false },
                             modifier = Modifier.height(effectsHeight),
                         )

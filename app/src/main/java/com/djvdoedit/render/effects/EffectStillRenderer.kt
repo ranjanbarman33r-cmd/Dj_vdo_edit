@@ -186,10 +186,10 @@ class EffectStillRenderer(private val context: Context) {
             val layerMs = (positionMs - layer.startMs).coerceAtLeast(0L)
             return layer.effects.mapNotNull { inst ->
                 val def = EffectCatalog.find(inst.effectId) ?: return@mapNotNull null
-                if (inst.intensity <= 0.001f) return@mapNotNull null
-                val active = layerMs >= inst.startMs && (inst.endMs <= 0L || layerMs <= inst.endMs)
-                val params = FloatArray(16) { k -> inst.params?.getOrNull(k) ?: def.params[k] }
-                Step(def.kind, params, if (active) inst.intensity else 0f, layerMs / 1000f * inst.speed)
+                val amount = EffectEval.intensity(inst, layerMs)
+                if (amount <= 0.001f) return@mapNotNull null
+                val active = EffectEval.active(inst, layerMs)
+                Step(def.kind, EffectEval.params(inst, def, layerMs), if (active) amount else 0f, EffectEval.timeSeconds(inst, layerMs))
             }
         }
     }
